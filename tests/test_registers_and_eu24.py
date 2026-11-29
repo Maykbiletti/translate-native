@@ -81,13 +81,60 @@ class EU24AndCatalogTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn("comma-below", bad.stdout)
 
+        bad_guard = GUARD.validate_text(
+            "Mulţumesc pentru salvarea setărilor din Bucureşti.", "ro-RO"
+        )
+        self.assertEqual(bad_guard["status"], "BLOCK", bad_guard)
+        self.assertFalse(bad_guard["release_allowed"])
+
         good = run_checker("Mulțumesc pentru salvarea setărilor din București.", "ro-RO")
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
 
-    def test_spanish_missing_opening_question_or_exclamation_is_flagged(self) -> None:
-        bad = run_checker("Iniciar una sesión nueva?", "es-ES")
-        self.assertEqual(bad.returncode, 1)
-        self.assertIn("opening Spanish question mark", bad.stdout)
+    def test_spanish_and_japanese_punctuation_advisory_by_default_and_multiline_safe(self) -> None:
+        # Two-line Spanish question must never block
+        multiline_es = "¿Quieres abrir\nla configuración?"
+        ml_cli = run_checker(multiline_es, "es-ES")
+        self.assertEqual(ml_cli.returncode, 0, ml_cli.stdout + ml_cli.stderr)
+        ml_guard = GUARD.validate_text(multiline_es, "es-ES")
+        self.assertEqual(ml_guard["status"], "PASS", ml_guard)
+        self.assertTrue(ml_guard["release_allowed"])
+        self.assertEqual(ml_guard["orthography_review"]["status"], "NO_SIGNALS")
+
+        # Missing Spanish opening ¿ is advisory by default, blocking only on opt-in
+        adv_cli = run_checker("Iniciar una sesión nueva?", "es-ES")
+        self.assertEqual(adv_cli.returncode, 0, adv_cli.stdout + adv_cli.stderr)
+        self.assertIn("advisory:es", adv_cli.stdout)
+        self.assertIn("opening Spanish question mark", adv_cli.stdout)
+
+        strict_cli = run_checker(
+            "Iniciar una sesión nueva?", "es-ES", extra_args=("--strict-orthography",)
+        )
+        self.assertEqual(strict_cli.returncode, 1, strict_cli.stdout + strict_cli.stderr)
+
+        adv_guard = GUARD.validate_text("Iniciar una sesión nueva?", "es-ES")
+        self.assertEqual(adv_guard["status"], "PASS", adv_guard)
+        self.assertTrue(adv_guard["release_allowed"])
+        self.assertEqual(adv_guard["orthography_review"]["mode"], "advisory")
+        self.assertEqual(adv_guard["orthography_review"]["status"], "SIGNALS")
+
+        strict_guard = GUARD.validate_text(
+            "Iniciar una sesión nueva?", "es-ES", strict_orthography=True
+        )
+        self.assertEqual(strict_guard["status"], "BLOCK", strict_guard)
+        self.assertFalse(strict_guard["release_allowed"])
+        self.assertEqual(strict_guard["orthography_review"]["mode"], "blocking")
+
+        # Japanese ASCII punctuation is advisory by default, blocking only on opt-in
+        ja_adv = GUARD.validate_text("お客様の設定を確認いたしました.", "ja-JP")
+        self.assertEqual(ja_adv["status"], "PASS", ja_adv)
+        self.assertTrue(ja_adv["release_allowed"])
+        self.assertEqual(ja_adv["orthography_review"]["status"], "SIGNALS")
+
+        ja_strict = GUARD.validate_text(
+            "お客様の設定を確認いたしました.", "ja-JP", strict_orthography=True
+        )
+        self.assertEqual(ja_strict["status"], "BLOCK", ja_strict)
+        self.assertFalse(ja_strict["release_allowed"])
 
         good = run_checker("¿Empezar una sesión nueva?\n¡Configuración guardada!", "es-ES")
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
@@ -246,6 +293,33 @@ class RegisterAndJapaneseEdoTests(unittest.TestCase):
             "最新の変更を保存できなかったよ。OK。",
             "ja-JP",
             extra_args=("--register", "ja-edo", "--strict-register"),
+        )
+        self.assertEqual(cli_strict.returncode, 1, cli_strict.stdout + cli_strict.stderr)
+
+    def test_unknown_register_profile_does_not_block_by_default(self) -> None:
+        advisory = GUARD.validate_text("Hallo Welt.", "de-DE", register="typo-profile")
+        self.assertEqual(advisory["status"], "PASS", advisory)
+        self.assertTrue(advisory["release_allowed"])
+        self.assertEqual(advisory["register_review"]["mode"], "advisory")
+        self.assertEqual(advisory["register_review"]["status"], "UNSUPPORTED_PROFILE")
+        self.assertEqual(advisory["findings"], [])
+
+        strict = GUARD.validate_text(
+            "Hallo Welt.", "de-DE", register="typo-profile", strict_register=True
+        )
+        self.assertEqual(strict["status"], "BLOCK", strict)
+        self.assertFalse(strict["release_allowed"])
+        self.assertEqual(strict["register_review"]["mode"], "blocking")
+        self.assertEqual(strict["register_review"]["status"], "UNSUPPORTED_PROFILE")
+
+        cli_adv = run_checker("Hallo Welt.", "de-DE", extra_args=("--register", "typo-profile"))
+        self.assertEqual(cli_adv.returncode, 0, cli_adv.stdout + cli_adv.stderr)
+        self.assertIn("advisory:unsupported-register-profile", cli_adv.stdout)
+
+        cli_strict = run_checker(
+            "Hallo Welt.",
+            "de-DE",
+            extra_args=("--register", "typo-profile", "--strict-register"),
         )
         self.assertEqual(cli_strict.returncode, 1, cli_strict.stdout + cli_strict.stderr)
 

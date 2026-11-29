@@ -853,26 +853,12 @@ def iter_orthography_findings(
     *,
     include_script_check: bool = True,
 ) -> Iterator[tuple[int, str, str, str]]:
-    """Yield language-specific script, punctuation, and cedilla orthography defects."""
+    """Yield unambiguous blocking orthography defects (Romanian cedilla, non-Latin script)."""
     if "ro" in languages:
         for match in _RO_CEDILLA_RE.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
             bad = match.group(0)
             yield line, "ro", bad, f"{_RO_CEDILLA_MAP[bad]} (comma-below, not cedilla)"
-
-    if explicit_language == "es":
-        for line_no, raw_line in enumerate(text.splitlines(), start=1):
-            if not any(ch.isalpha() for ch in raw_line):
-                continue
-            if "?" in raw_line and "¿" not in raw_line:
-                yield line_no, "es", "?", "¿…? (missing opening Spanish question mark)"
-            if "!" in raw_line and "¡" not in raw_line:
-                yield line_no, "es", "!", "¡…! (missing opening Spanish exclamation mark)"
-
-    if explicit_language == "ja":
-        for match in _JA_ASCII_PUNCT_RE.finditer(text):
-            line = text.count("\n", 0, match.start()) + 1
-            yield line, "ja", match.group(0), "full-width Japanese punctuation (。、？！)"
 
     if include_script_check and explicit_language and explicit_language in NON_LATIN_SCRIPT_RANGES:
         script_name, ranges, threshold = NON_LATIN_SCRIPT_RANGES[explicit_language]
@@ -890,6 +876,58 @@ def iter_orthography_findings(
                     f"{ratio:.0%} {script_name}",
                     f"native {script_name} script (>= {threshold:.0%})",
                 )
+
+
+def iter_advisory_orthography_findings(
+    text: str,
+    explicit_language: str | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Yield advisory punctuation signals (Spanish opening ¿¡, Japanese ASCII punctuation).
+
+    Advisory by default until validated against real corpora; callers opt into
+    blocking explicitly via strict_orthography / --strict-orthography.
+    """
+    if explicit_language == "es":
+        for match in re.finditer(r"(?:^|\n\s*\n)([\s\S]*?)(?=\n\s*\n|\Z)", text):
+            paragraph = match.group(1)
+            if not any(ch.isalpha() for ch in paragraph):
+                continue
+            start_line = text.count("\n", 0, match.start(1)) + 1
+            if "?" in paragraph and "¿" not in paragraph:
+                q_line = start_line + paragraph.count("\n", 0, paragraph.index("?"))
+                yield {
+                    "code": "spanish-opening-question-mark",
+                    "language": "es",
+                    "line": q_line,
+                    "matched": "?",
+                    "suggestion": "¿…? (missing opening Spanish question mark)",
+                    "message": "Spanish '?' without opening '¿' in the same paragraph.",
+                }
+            if "!" in paragraph and "¡" not in paragraph:
+                e_line = start_line + paragraph.count("\n", 0, paragraph.index("!"))
+                yield {
+                    "code": "spanish-opening-exclamation-mark",
+                    "language": "es",
+                    "line": e_line,
+                    "matched": "!",
+                    "suggestion": "¡…! (missing opening Spanish exclamation mark)",
+                    "message": "Spanish '!' without opening '¡' in the same paragraph.",
+                }
+
+    if explicit_language == "ja":
+        for match in _JA_ASCII_PUNCT_RE.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            yield {
+                "code": "japanese-ascii-punctuation",
+                "language": "ja",
+                "line": line,
+                "matched": match.group(0),
+                "suggestion": "full-width Japanese punctuation (。、？！)",
+                "message": (
+                    f"ASCII punctuation {match.group(0)!r} after Japanese text; "
+                    "check full-width Japanese punctuation (。、？！)."
+                ),
+            }
 
 
 _SWISS_GERMAN_ESZETT_EXEMPT = frozenset({r"\bschliess"})
@@ -952,6 +990,7 @@ def check_text(
     *,
     register: str | None = None,
     strict_register: bool = False,
+    strict_orthography: bool = False,
 ) -> tuple[int, list[str]]:
     status = 0
     messages: list[str] = []
@@ -988,20 +1027,31 @@ def check_text(
         messages.append(f"{label}:{line}: [{code}] {found!r} -> check {suggestion!r}")
         status = 1
 
+    for finding in iter_advisory_orthography_findings(
+        prose, explicit_language=explicit_language
+    ):
+        prefix = "" if strict_orthography else "advisory:"
+        messages.append(
+            f"{label}:{finding['line']}: [{prefix}{finding['language']}] "
+            f"{finding['matched']!r} -> check {finding['suggestion']!r}"
+        )
+        if strict_orthography:
+            status = 1
+
     if register:
         reg_mod = _load_register_guard()
         if reg_mod is None:
             messages.append(f"{label}: register guard module is unavailable")
-            status = 1
+            if strict_register:
+                status = 1
         else:
             for finding in reg_mod.check_register(text, register):
                 line_suffix = f":{finding['line']}" if finding.get("line") else ""
-                is_config_error = finding.get("code") == "unsupported-register-profile"
-                prefix = "" if (strict_register or is_config_error) else "advisory:"
+                prefix = "" if strict_register else "advisory:"
                 messages.append(
                     f"{label}{line_suffix}: [{prefix}{finding['code']}] {finding['message']}"
                 )
-                if strict_register or is_config_error:
+                if strict_register:
                     status = 1
 
     return status, messages
@@ -1014,6 +1064,7 @@ def check_file(
     json_mode: bool = False,
     register: str | None = None,
     strict_register: bool = False,
+    strict_orthography: bool = False,
 ) -> int:
     try:
         if str(path) == "-":
@@ -1044,6 +1095,7 @@ def check_file(
                 f"{label} [{json_path}]",
                 register=register,
                 strict_register=strict_register,
+                strict_orthography=strict_orthography,
             )
             for msg in messages:
                 print(msg)
@@ -1051,7 +1103,12 @@ def check_file(
         return worst
 
     status, messages = check_text(
-        text, language, label, register=register, strict_register=strict_register
+        text,
+        language,
+        label,
+        register=register,
+        strict_register=strict_register,
+        strict_orthography=strict_orthography,
     )
     for msg in messages:
         print(msg)
@@ -1091,6 +1148,11 @@ def main() -> int:
         action="store_true",
         help="treat --register findings as blocking (exit code 1) instead of advisory",
     )
+    parser.add_argument(
+        "--strict-orthography",
+        action="store_true",
+        help="treat advisory punctuation signals (Spanish ¿¡, Japanese ASCII punctuation) as blocking (exit code 1)",
+    )
     args = parser.parse_args()
 
     return max(
@@ -1100,6 +1162,7 @@ def main() -> int:
             json_mode=args.json,
             register=args.register,
             strict_register=args.strict_register,
+            strict_orthography=args.strict_orthography,
         )
         for path in args.files
     )

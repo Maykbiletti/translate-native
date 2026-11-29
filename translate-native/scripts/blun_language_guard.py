@@ -235,6 +235,7 @@ def validate_text(
     short_text_reviewed: bool = False,
     register: str | None = None,
     strict_register: bool = False,
+    strict_orthography: bool = False,
 ) -> dict[str, Any]:
     findings: list[Finding] = []
     if not text.strip():
@@ -311,27 +312,68 @@ def validate_text(
                 language=code,
             )
         )
+    advisory_ortho = list(
+        DIACRITICS.iter_advisory_orthography_findings(prose, explicit_language=explicit_lang)
+    )
+    orthography_review: dict[str, Any] = {
+        "language": language,
+        "mode": "blocking" if strict_orthography else "advisory",
+        "status": "SIGNALS" if advisory_ortho else "NO_SIGNALS",
+        "findings": advisory_ortho,
+    }
+    if strict_orthography:
+        for ortho_finding in advisory_ortho:
+            findings.append(
+                Finding(
+                    ortho_finding["code"],
+                    ortho_finding["message"],
+                    line=ortho_finding.get("line"),
+                    language=ortho_finding.get("language", language),
+                )
+            )
     register_review: dict[str, Any] | None = None
     if register:
         if REGISTER is None:
-            findings.append(
-                Finding(
-                    "register-guard-unavailable",
-                    "Requested register validation could not load register_guard.py.",
-                    language=language,
+            reg_unavailable = {
+                "code": "register-guard-unavailable",
+                "message": "Requested register validation could not load register_guard.py.",
+                "register": register,
+                "line": None,
+                "matched": None,
+            }
+            register_review = {
+                "profile": register,
+                "mode": "blocking" if strict_register else "advisory",
+                "status": "UNSUPPORTED_PROFILE",
+                "findings": [reg_unavailable],
+            }
+            if strict_register:
+                findings.append(
+                    Finding(
+                        "register-guard-unavailable",
+                        "Requested register validation could not load register_guard.py.",
+                        language=language,
+                    )
                 )
-            )
         else:
             reg_findings = REGISTER.check_register(text, register)
             profile_name = REGISTER.normalize_register(register)
+            unsupported_profile = any(
+                reg_finding.get("code") == "unsupported-register-profile"
+                for reg_finding in reg_findings
+            )
             register_review = {
                 "profile": profile_name,
                 "mode": "blocking" if strict_register else "advisory",
-                "status": "SIGNALS" if reg_findings else "NO_SIGNALS",
+                "status": (
+                    "UNSUPPORTED_PROFILE"
+                    if unsupported_profile
+                    else ("SIGNALS" if reg_findings else "NO_SIGNALS")
+                ),
                 "findings": reg_findings,
             }
-            for reg_finding in reg_findings:
-                if strict_register or reg_finding.get("code") == "unsupported-register-profile":
+            if strict_register:
+                for reg_finding in reg_findings:
                     findings.append(
                         Finding(
                             reg_finding["code"],
@@ -362,9 +404,10 @@ def validate_text(
         "checks": checks,
         "findings": [asdict(finding) for finding in findings],
         "style_review": QUALITY.prose_style_report(text, language, content_type, prose),
+        "orthography_review": orthography_review,
         "limitations": (
             "PASS covers deterministic language checks, not style or human authorship. "
-            "Style and default register signals are advisory; NO_SIGNALS is not a quality approval. "
+            "Style, default register, and advisory punctuation signals are advisory; NO_SIGNALS is not a quality approval. "
             "Deterministic checks cannot prove semantic fidelity or native fluency. "
             "The release gate therefore also requires explicit seven-pass attestations."
         ),
@@ -411,6 +454,7 @@ def release_translation(arguments: dict[str, Any]) -> dict[str, Any]:
         arguments.get("short_text_reviewed") is True,
         register=arguments.get("register") if isinstance(arguments.get("register"), str) else None,
         strict_register=arguments.get("strict_register") is True,
+        strict_orthography=arguments.get("strict_orthography") is True,
     )
     report["checks"].extend([
         "source-target-identity",
@@ -660,6 +704,7 @@ TOOLS = [
                 "short_text_reviewed": {"type": "boolean", "default": False},
                 "register": {"type": "string", "description": "Optional politeness/register profile (advisory by default; e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
                 "strict_register": {"type": "boolean", "default": False, "description": "When true, register findings block release instead of reporting as advisory register_review signals."},
+                "strict_orthography": {"type": "boolean", "default": False, "description": "When true, advisory punctuation signals (Spanish ¿¡, Japanese ASCII punctuation) block release instead of reporting in orthography_review."},
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -678,6 +723,7 @@ TOOLS = [
                 "short_text_reviewed": {"type": "boolean", "description": "Compatibility metadata only. Never suppresses measurable findings and is not independent proof."},
                 "register": {"type": "string", "description": "Optional politeness/register profile (advisory by default; e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
                 "strict_register": {"type": "boolean", "default": False, "description": "When true, register findings block release instead of reporting as advisory register_review signals."},
+                "strict_orthography": {"type": "boolean", "default": False, "description": "When true, advisory punctuation signals (Spanish ¿¡, Japanese ASCII punctuation) block release instead of reporting in orthography_review."},
                 "attestations": {
                     "type": "object",
                     "properties": {
@@ -789,6 +835,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
                 arguments.get("content_type", "prose"), arguments.get("short_text_reviewed") is True,
                 register=arguments.get("register") if isinstance(arguments.get("register"), str) else None,
                 strict_register=arguments.get("strict_register") is True,
+                strict_orthography=arguments.get("strict_orthography") is True,
             )
         elif name == "release_translation":
             payload = release_translation(arguments)
@@ -870,12 +917,17 @@ def main() -> int:
     validate.add_argument("--language", default="auto")
     validate.add_argument("--register", default=None)
     validate.add_argument("--strict-register", action="store_true")
+    validate.add_argument("--strict-orthography", action="store_true")
     args = parser.parse_args()
     if args.command == "serve":
         return serve()
     text = args.path.read_text(encoding="utf-8") if args.path else sys.stdin.read()
     report = validate_text(
-        text, args.language, register=args.register, strict_register=args.strict_register
+        text,
+        args.language,
+        register=args.register,
+        strict_register=args.strict_register,
+        strict_orthography=args.strict_orthography,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["release_allowed"] else 1
