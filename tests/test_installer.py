@@ -41,6 +41,89 @@ _CAN_CREATE_SYMLINKS = _can_create_symlinks()
 
 
 class InstallerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._isolated_home_tmp = tempfile.TemporaryDirectory(prefix="blun-installer-test-home-")
+        self.addCleanup(self._isolated_home_tmp.cleanup)
+        home = Path(self._isolated_home_tmp.name).resolve()
+        if os.name != "nt":
+            home.chmod(0o700)
+        self._isolated_home = home
+        config_dir = home / ".config" / "blun-language-guard"
+        bin_dir = home / ".local" / "bin"
+        gitconfig = home / "empty.gitconfig"
+        gitconfig.write_text("", encoding="utf-8")
+        real_which = INSTALLER.shutil.which
+
+        def isolated_which(cmd: str, *args: object, **kwargs: object) -> str | None:
+            if cmd == "claude":
+                return None
+            return real_which(cmd, *args, **kwargs)
+
+        patches = (
+            mock.patch.object(INSTALLER.Path, "home", return_value=home),
+            mock.patch.object(INSTALLER.shutil, "which", side_effect=isolated_which),
+            mock.patch.object(INSTALLER, "REPO_URL", str(home / "unpatched-repo-url")),
+            mock.patch.dict(
+                os.environ,
+                {
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": str(gitconfig),
+                },
+            ),
+            mock.patch.object(
+                INSTALLER,
+                "TARGETS",
+                {
+                    "codex": home / ".agents" / "skills" / "translate-native",
+                    "claude": home / ".claude" / "skills" / "translate-native",
+                    "blun": home / ".blun" / "skills" / "translate-native",
+                },
+            ),
+            mock.patch.object(
+                INSTALLER,
+                "COPY_TARGETS",
+                {
+                    "claude": home / ".claude" / "skills" / "translate-native",
+                    "codex": home / ".agents" / "skills" / "translate-native",
+                    "agents": home / ".agents" / "skills" / "translate-native",
+                    "blun": home / ".blun" / "skills" / "translate-native",
+                    "antigravity": home / ".gemini" / "antigravity" / "skills" / "translate-native",
+                },
+            ),
+            mock.patch.object(
+                INSTALLER,
+                "LEGACY_CODEX_COPY_TARGET",
+                home / ".codex" / "skills" / "translate-native",
+            ),
+            mock.patch.object(INSTALLER, "UPDATE_CONFIG", config_dir / "updater.json"),
+            mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", config_dir / "updater.rollback-paused.json"),
+            mock.patch.object(INSTALLER, "UPDATE_STATE", config_dir / "update-state.json"),
+            mock.patch.object(INSTALLER, "HEALTH_STATE", config_dir / "health-state.json"),
+            mock.patch.object(INSTALLER, "HEALTH_CONFIG", config_dir / "health-monitor.json"),
+            mock.patch.object(INSTALLER, "OPERATION_LOCK", config_dir / "operation.lock"),
+            mock.patch.object(INSTALLER, "DELIVERY_COMMAND", bin_dir / "blun-language-deliver"),
+            mock.patch.object(INSTALLER, "DELIVERY_POLICY", config_dir / "delivery-policy.json"),
+            mock.patch.object(INSTALLER, "SIGNING_KEY", config_dir / "signing.key"),
+            mock.patch.object(INSTALLER, "SERVICE_COMMAND", bin_dir / "blun-language-guard-service"),
+            mock.patch.object(INSTALLER, "SERVICE_TOKEN", config_dir / "service.token"),
+            mock.patch.object(INSTALLER, "RESPONSE_REVIEW_CONFIG", config_dir / "response-review.json"),
+            mock.patch.object(INSTALLER, "AUDIT_LOG", config_dir / "audit.jsonl"),
+            mock.patch.object(INSTALLER, "MCP_HTTP_COMMAND", bin_dir / "blun-language-guard-mcp"),
+            mock.patch.object(INSTALLER, "MCP_HEADERS_COMMAND", bin_dir / "blun-language-guard-mcp-headers"),
+            mock.patch.object(INSTALLER, "MCP_HTTP_TOKEN", config_dir / "mcp-http.token"),
+            mock.patch.object(INSTALLER, "CLAUDE_CONFIG", home / ".claude.json"),
+            mock.patch.object(
+                INSTALLER,
+                "SERVICE_ENDPOINT",
+                "tcp:127.0.0.1:47631"
+                if os.name == "nt"
+                else f"unix:{config_dir / 'guard.sock'}",
+            ),
+        )
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _update_repository_pair(self, root: Path) -> tuple[Path, Path, str, str]:
         upstream = root / "upstream"
         upstream.mkdir()
@@ -5315,6 +5398,15 @@ class InstallerTests(unittest.TestCase):
             script = runner.call_args.args[0][4]
             self.assertIn("New-TimeSpan -Minutes 1", script)
             self.assertIn("MultipleInstances IgnoreNew", script)
+
+    def test_installer_tests_isolate_live_home_state_and_git_config(self) -> None:
+        self.assertEqual(INSTALLER.TARGETS["claude"], self._isolated_home / ".claude" / "skills" / "translate-native")
+        self.assertEqual(INSTALLER.OPERATION_LOCK, self._isolated_home / ".config" / "blun-language-guard" / "operation.lock")
+        self.assertEqual(INSTALLER.SERVICE_COMMAND, self._isolated_home / ".local" / "bin" / "blun-language-guard-service")
+        self.assertEqual(INSTALLER.HEALTH_CONFIG, self._isolated_home / ".config" / "blun-language-guard" / "health-monitor.json")
+        self.assertIsNone(INSTALLER.shutil.which("claude"))
+        self.assertEqual(os.environ.get("GIT_CONFIG_NOSYSTEM"), "1")
+        self.assertEqual(os.environ.get("GIT_CONFIG_GLOBAL"), str(self._isolated_home / "empty.gitconfig"))
 
 
 if __name__ == "__main__":

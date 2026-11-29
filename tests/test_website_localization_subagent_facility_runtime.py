@@ -541,7 +541,12 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertNotIn(BACKEND_TEST.FACILITY_TOKEN, backend_config.read_text())
 
         facility_runtime = RUNTIME.open_subagent_facility_runtime(facility_config)
-        server = make_server("127.0.0.1", facility_port, facility_runtime.application)
+        server = make_server(
+            "127.0.0.1",
+            facility_port,
+            facility_runtime.application,
+            server_class=RUNTIME._ThreadingWSGIServer,
+        )
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
         server_thread.start()
         executor_runtime = None
@@ -1149,6 +1154,20 @@ class FacilityRuntimeTests(unittest.TestCase):
                 os.environ.pop("PYTHONPATH", None)
             else:
                 os.environ["PYTHONPATH"] = previous
+
+    def test_loopback_wsgi_server_preserves_loopback_server_name_when_fqdn_differs(self):
+        with mock.patch("socket.getfqdn", return_value="linux-host.internal"):
+            server = make_server(
+                "127.0.0.1",
+                0,
+                lambda _environ, _start_response: [b""],
+                server_class=RUNTIME._ThreadingWSGIServer,
+            )
+            try:
+                self.assertEqual(server.server_name, "127.0.0.1")
+                self.assertEqual(server.base_environ["SERVER_NAME"], "127.0.0.1")
+            finally:
+                server.server_close()
 
 
 if __name__ == "__main__":

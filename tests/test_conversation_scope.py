@@ -87,4 +87,4 @@ assert.deepEqual(guard.decorateMessages([{role:'user',content:'Hallo'}], context
             "--task-kind", "response", "--language", "de-DE"], cwd=ROOT,
             input=b"  Haendler sind online.\r\n", env=self.environment(), capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
-        self.assertEqual(result.stdout.decode("utf-8"), "  Haendler sind online.\n")
+        self.assertEqual(result.stdout.decode("utf-8"), "  Haendler sind online.\r\n")

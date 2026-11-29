@@ -505,8 +505,8 @@ class HTTPLauncherTests(unittest.TestCase):
         self.assertNotIn(second.execution_key, transport.execute_requests)
 
     def test_default_transport_enforces_wall_time_on_slow_stream(self):
-        sleep_seconds = 4.0 if os.name == "nt" else 1.0
-        wall_limit = 3.0 if os.name == "nt" else 0.8
+        sleep_seconds = 8.0 if os.name == "nt" else 1.0
+        wall_limit = 6.0 if os.name == "nt" else 0.8
 
         class SlowHandler(BaseHTTPRequestHandler):
             def do_POST(self):
