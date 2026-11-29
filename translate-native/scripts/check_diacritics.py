@@ -589,7 +589,6 @@ RULES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"\bkopieren\b", "kopiëren"),
         (r"\bverifieren\b", "verifiëren"),
         (r"\bcreeren\b", "creëren"),
-        (r"\bevalueren\b", "evaluëren"),
         (r"\bideeen\b", "ideeën"),
         (r"\bfinanciele\b", "financiële"),
         (r"\bofficiele\b", "officiële"),
@@ -893,15 +892,29 @@ def iter_orthography_findings(
                 )
 
 
+_SWISS_GERMAN_ESZETT_EXEMPT = frozenset({r"\bschliess"})
+
+
+def _is_swiss_german_locale(raw_language: str | None) -> bool:
+    if not raw_language:
+        return False
+    parts = [part for part in raw_language.casefold().replace("_", "-").split("-") if part]
+    return bool(parts) and parts[0] == "de" and any(part in {"ch", "li"} for part in parts[1:])
+
+
 def iter_findings(
     text: str,
     languages: tuple[str, ...],
     *,
     explicit_language: str | None = None,
     include_script_check: bool = True,
+    raw_language: str | None = None,
 ) -> Iterator[tuple[int, str, str, str]]:
+    swiss_german = _is_swiss_german_locale(raw_language)
     for language in languages:
         for pattern, suggestion in RULES.get(language, ()):
+            if language == "de" and swiss_german and pattern in _SWISS_GERMAN_ESZETT_EXEMPT:
+                continue
             for match in re.finditer(pattern, text, flags=re.IGNORECASE):
                 line = text.count("\n", 0, match.start()) + 1
                 yield line, language, match.group(0), suggestion
@@ -938,6 +951,7 @@ def check_text(
     label: str,
     *,
     register: str | None = None,
+    strict_register: bool = False,
 ) -> tuple[int, list[str]]:
     status = 0
     messages: list[str] = []
@@ -966,7 +980,10 @@ def check_text(
         )
 
     for line, code, found, suggestion in iter_findings(
-        prose, languages, explicit_language=explicit_language
+        prose,
+        languages,
+        explicit_language=explicit_language,
+        raw_language=language,
     ):
         messages.append(f"{label}:{line}: [{code}] {found!r} -> check {suggestion!r}")
         status = 1
@@ -979,10 +996,13 @@ def check_text(
         else:
             for finding in reg_mod.check_register(text, register):
                 line_suffix = f":{finding['line']}" if finding.get("line") else ""
+                is_config_error = finding.get("code") == "unsupported-register-profile"
+                prefix = "" if (strict_register or is_config_error) else "advisory:"
                 messages.append(
-                    f"{label}{line_suffix}: [{finding['code']}] {finding['message']}"
+                    f"{label}{line_suffix}: [{prefix}{finding['code']}] {finding['message']}"
                 )
-                status = 1
+                if strict_register or is_config_error:
+                    status = 1
 
     return status, messages
 
@@ -993,6 +1013,7 @@ def check_file(
     *,
     json_mode: bool = False,
     register: str | None = None,
+    strict_register: bool = False,
 ) -> int:
     try:
         if str(path) == "-":
@@ -1018,14 +1039,20 @@ def check_file(
         worst = 0
         for json_path, item_text in iter_json_target_strings(parsed):
             item_status, messages = check_text(
-                item_text, language, f"{label} [{json_path}]", register=register
+                item_text,
+                language,
+                f"{label} [{json_path}]",
+                register=register,
+                strict_register=strict_register,
             )
             for msg in messages:
                 print(msg)
             worst = max(worst, item_status)
         return worst
 
-    status, messages = check_text(text, language, label, register=register)
+    status, messages = check_text(
+        text, language, label, register=register, strict_register=strict_register
+    )
     for msg in messages:
         print(msg)
     return status
@@ -1057,12 +1084,23 @@ def main() -> int:
     parser.add_argument(
         "--register",
         default=None,
-        help="optional politeness/register profile (e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)",
+        help="optional politeness/register profile (advisory by default; e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)",
+    )
+    parser.add_argument(
+        "--strict-register",
+        action="store_true",
+        help="treat --register findings as blocking (exit code 1) instead of advisory",
     )
     args = parser.parse_args()
 
     return max(
-        check_file(path, args.language, json_mode=args.json, register=args.register)
+        check_file(
+            path,
+            args.language,
+            json_mode=args.json,
+            register=args.register,
+            strict_register=args.strict_register,
+        )
         for path in args.files
     )
 

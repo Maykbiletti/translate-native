@@ -234,6 +234,7 @@ def validate_text(
     content_type: str = "prose",
     short_text_reviewed: bool = False,
     register: str | None = None,
+    strict_register: bool = False,
 ) -> dict[str, Any]:
     findings: list[Finding] = []
     if not text.strip():
@@ -300,6 +301,7 @@ def validate_text(
         _languages_for(prose, language),
         explicit_language=explicit_lang,
         include_script_check=False,
+        raw_language=language,
     ):
         findings.append(
             Finding(
@@ -309,6 +311,7 @@ def validate_text(
                 language=code,
             )
         )
+    register_review: dict[str, Any] | None = None
     if register:
         if REGISTER is None:
             findings.append(
@@ -319,15 +322,24 @@ def validate_text(
                 )
             )
         else:
-            for reg_finding in REGISTER.check_register(text, register):
-                findings.append(
-                    Finding(
-                        reg_finding["code"],
-                        reg_finding["message"],
-                        line=reg_finding.get("line"),
-                        language=language,
+            reg_findings = REGISTER.check_register(text, register)
+            profile_name = REGISTER.normalize_register(register)
+            register_review = {
+                "profile": profile_name,
+                "mode": "blocking" if strict_register else "advisory",
+                "status": "SIGNALS" if reg_findings else "NO_SIGNALS",
+                "findings": reg_findings,
+            }
+            for reg_finding in reg_findings:
+                if strict_register or reg_finding.get("code") == "unsupported-register-profile":
+                    findings.append(
+                        Finding(
+                            reg_finding["code"],
+                            reg_finding["message"],
+                            line=reg_finding.get("line"),
+                            language=language,
+                        )
                     )
-                )
 
     checks = [
         "non-empty",
@@ -339,7 +351,7 @@ def validate_text(
     if register:
         checks.append("register-consistency")
 
-    return {
+    report: dict[str, Any] = {
         "status": (
             "REVIEW_REQUIRED"
             if findings and all(finding.code == "short-text-native-review-required" for finding in findings)
@@ -352,11 +364,14 @@ def validate_text(
         "style_review": QUALITY.prose_style_report(text, language, content_type, prose),
         "limitations": (
             "PASS covers deterministic language checks, not style or human authorship. "
-            "Style signals are advisory; NO_SIGNALS is not a quality approval. "
+            "Style and default register signals are advisory; NO_SIGNALS is not a quality approval. "
             "Deterministic checks cannot prove semantic fidelity or native fluency. "
             "The release gate therefore also requires explicit seven-pass attestations."
         ),
     }
+    if register_review is not None:
+        report["register_review"] = register_review
+    return report
 
 
 def release_translation(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -395,6 +410,7 @@ def release_translation(arguments: dict[str, Any]) -> dict[str, Any]:
         arguments.get("content_type", "prose"),
         arguments.get("short_text_reviewed") is True,
         register=arguments.get("register") if isinstance(arguments.get("register"), str) else None,
+        strict_register=arguments.get("strict_register") is True,
     )
     report["checks"].extend([
         "source-target-identity",
@@ -642,7 +658,8 @@ TOOLS = [
                 "glossary": {"type": "object", "description": "Optional source-term to required target-term or regex-rule map."},
                 "content_type": {"type": "string", "enum": ["prose", "title", "meta_description", "ui"], "default": "prose"},
                 "short_text_reviewed": {"type": "boolean", "default": False},
-                "register": {"type": "string", "description": "Optional politeness/register profile (e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
+                "register": {"type": "string", "description": "Optional politeness/register profile (advisory by default; e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
+                "strict_register": {"type": "boolean", "default": False, "description": "When true, register findings block release instead of reporting as advisory register_review signals."},
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -659,7 +676,8 @@ TOOLS = [
                 "language": {"type": "string"},
                 "content_type": {"type": "string", "enum": ["prose", "title", "meta_description", "ui"], "default": "prose"},
                 "short_text_reviewed": {"type": "boolean", "description": "Compatibility metadata only. Never suppresses measurable findings and is not independent proof."},
-                "register": {"type": "string", "description": "Optional politeness/register profile (e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
+                "register": {"type": "string", "description": "Optional politeness/register profile (advisory by default; e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
+                "strict_register": {"type": "boolean", "default": False, "description": "When true, register findings block release instead of reporting as advisory register_review signals."},
                 "attestations": {
                     "type": "object",
                     "properties": {
@@ -770,6 +788,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
                 arguments.get("text", ""), arguments.get("language", "auto"), arguments.get("glossary"),
                 arguments.get("content_type", "prose"), arguments.get("short_text_reviewed") is True,
                 register=arguments.get("register") if isinstance(arguments.get("register"), str) else None,
+                strict_register=arguments.get("strict_register") is True,
             )
         elif name == "release_translation":
             payload = release_translation(arguments)
@@ -850,11 +869,14 @@ def main() -> int:
     validate.add_argument("path", nargs="?", type=Path)
     validate.add_argument("--language", default="auto")
     validate.add_argument("--register", default=None)
+    validate.add_argument("--strict-register", action="store_true")
     args = parser.parse_args()
     if args.command == "serve":
         return serve()
     text = args.path.read_text(encoding="utf-8") if args.path else sys.stdin.read()
-    report = validate_text(text, args.language, register=args.register)
+    report = validate_text(
+        text, args.language, register=args.register, strict_register=args.strict_register
+    )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["release_allowed"] else 1
 

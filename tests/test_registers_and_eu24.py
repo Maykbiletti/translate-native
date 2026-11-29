@@ -184,6 +184,25 @@ class RegisterAndJapaneseEdoTests(unittest.TestCase):
         self.assertEqual(REGISTER.check_register("설정을 저장했어요.", "ko-polite"), [])
         self.assertTrue(REGISTER.check_register("설정을 저장했어.", "ko-polite"))
 
+    def test_swiss_german_and_dutch_evalueren_exemptions(self) -> None:
+        # Swiss German (de-CH) natively writes 'ss' instead of 'ß'
+        ch_cli = run_checker("Bitte schliessen Sie das Fenster.", "de-CH")
+        self.assertEqual(ch_cli.returncode, 0, ch_cli.stdout + ch_cli.stderr)
+        ch_guard = GUARD.validate_text("Bitte schliessen Sie das Fenster.", "de-CH")
+        self.assertEqual(ch_guard["status"], "PASS", ch_guard)
+
+        # Standard German (de-DE) still flags ASCII 'schliessen'
+        de_cli = run_checker("Bitte schliessen Sie das Fenster.", "de-DE")
+        self.assertEqual(de_cli.returncode, 1, de_cli.stdout + de_cli.stderr)
+        de_guard = GUARD.validate_text("Bitte schliessen Sie das Fenster.", "de-DE")
+        self.assertEqual(de_guard["status"], "BLOCK", de_guard)
+
+        # Dutch 'evalueren' is already standard native spelling (no diaeresis)
+        nl_cli = run_checker("We evalueren de resultaten.", "nl-NL")
+        self.assertEqual(nl_cli.returncode, 0, nl_cli.stdout + nl_cli.stderr)
+        nl_guard = GUARD.validate_text("We evalueren de resultaten.", "nl-NL")
+        self.assertEqual(nl_guard["status"], "PASS", nl_guard)
+
     def test_language_guard_integrates_optional_register_and_edo_cli(self) -> None:
         edo_clean = (
             "恐れ入ります、直近の変更をお納めすることが叶いませんでした。"
@@ -192,14 +211,43 @@ class RegisterAndJapaneseEdoTests(unittest.TestCase):
         pass_report = GUARD.validate_text(edo_clean, "ja-JP", register="ja-edo")
         self.assertEqual(pass_report["status"], "PASS", pass_report)
         self.assertIn("register-consistency", pass_report["checks"])
+        self.assertEqual(pass_report["register_review"]["mode"], "advisory")
+        self.assertEqual(pass_report["register_review"]["status"], "NO_SIGNALS")
 
-        fail_report = GUARD.validate_text(
+        # Advisory by default: register mismatches emit register_review signals without hard-blocking
+        advisory_report = GUARD.validate_text(
             "最新の変更を保存できなかったよ。OK。", "ja-JP", register="ja-edo"
         )
-        self.assertEqual(fail_report["status"], "BLOCK")
+        self.assertEqual(advisory_report["status"], "PASS", advisory_report)
+        self.assertEqual(advisory_report["register_review"]["mode"], "advisory")
+        self.assertEqual(advisory_report["register_review"]["status"], "SIGNALS")
+        self.assertTrue(advisory_report["register_review"]["findings"])
 
-        cli = run_checker(edo_clean, "ja-JP", extra_args=("--register", "ja-edo"))
-        self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
+        # Opt-in strict_register=True turns register findings into blocking errors
+        strict_report = GUARD.validate_text(
+            "最新の変更を保存できなかったよ。OK。",
+            "ja-JP",
+            register="ja-edo",
+            strict_register=True,
+        )
+        self.assertEqual(strict_report["status"], "BLOCK", strict_report)
+        self.assertEqual(strict_report["register_review"]["mode"], "blocking")
+
+        cli_clean = run_checker(edo_clean, "ja-JP", extra_args=("--register", "ja-edo"))
+        self.assertEqual(cli_clean.returncode, 0, cli_clean.stdout + cli_clean.stderr)
+
+        cli_advisory = run_checker(
+            "最新の変更を保存できなかったよ。OK。", "ja-JP", extra_args=("--register", "ja-edo")
+        )
+        self.assertEqual(cli_advisory.returncode, 0, cli_advisory.stdout + cli_advisory.stderr)
+        self.assertIn("advisory:register-mismatch-ja-edo", cli_advisory.stdout)
+
+        cli_strict = run_checker(
+            "最新の変更を保存できなかったよ。OK。",
+            "ja-JP",
+            extra_args=("--register", "ja-edo", "--strict-register"),
+        )
+        self.assertEqual(cli_strict.returncode, 1, cli_strict.stdout + cli_strict.stderr)
 
     def test_register_reference_document_is_nfc_and_complete(self) -> None:
         content = REGISTER_DOC.read_text(encoding="utf-8")

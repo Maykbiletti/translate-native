@@ -4,14 +4,6 @@
 
 <div align="center">
 
-<pre>
- ____  _     _   _ _   _
-| __ )| |   | | | | \ | |
-|  _ \| |   | | | |  \| |
-| |_) | |___| |_| | |\  |
-|____/|_____|\___/|_| \_|
-</pre>
-
 # BLUN Translate Native
 
 ### Meaning in. Native language out. Release only after proof.
@@ -19,8 +11,7 @@
 **The single unified language, orthography, register & release-gate engine for AI agents — built to translate any human language like a native writer, from all 24 EU languages to Japanese Business Keigo and Classical Edo Politeness.**
 
 <p>
-  <a href="https://github.com/Maykbiletti/translate-native/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/Maykbiletti/translate-native/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="Version 6.199.0" src="https://img.shields.io/badge/version-6.199.0-2563EB?style=flat-square">
+  <img alt="Version 6.199.0" src="https://img.shields.io/badge/version-6.199.0-111827?style=flat-square">
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-7C3AED?style=flat-square">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square">
   <img alt="Zero Dependencies" src="https://img.shields.io/badge/dependencies-zero-16A34A?style=flat-square">
@@ -118,7 +109,7 @@ Every published translation must pass **seven gates** before a signed receipt is
 
 ## Registers, Politeness & Japanese Edo Courtesy
 
-Social distance and cultural register are built directly into both the skill contract ([`registers-and-politeness.md`](translate-native/references/registers-and-politeness.md)) and the deterministic guard (`register_guard.py`).
+Social distance and cultural register are built directly into both the skill contract ([`registers-and-politeness.md`](translate-native/references/registers-and-politeness.md)) and the advisory-by-default register reviewer (`register_guard.py`, with opt-in `--strict-register` blocking mode).
 
 | Profile | Target | What it enforces |
 | --- | --- | --- |
