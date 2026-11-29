@@ -32,11 +32,12 @@ TARGETS = {
 }
 COPY_TARGETS = {
     "claude": Path.home() / ".claude" / "skills" / "translate-native",
-    "codex": Path.home() / ".codex" / "skills" / "translate-native",
+    "codex": Path.home() / ".agents" / "skills" / "translate-native",
     "agents": Path.home() / ".agents" / "skills" / "translate-native",
     "blun": Path.home() / ".blun" / "skills" / "translate-native",
     "antigravity": Path.home() / ".gemini" / "antigravity" / "skills" / "translate-native",
 }
+LEGACY_CODEX_COPY_TARGET = Path.home() / ".codex" / "skills" / "translate-native"
 UPDATE_CONFIG = Path.home() / ".config" / "blun-language-guard" / "updater.json"
 UPDATE_PAUSED_CONFIG = Path.home() / ".config" / "blun-language-guard" / "updater.rollback-paused.json"
 UPDATE_STATE = Path.home() / ".config" / "blun-language-guard" / "update-state.json"
@@ -1471,6 +1472,7 @@ def _atomic_skill_copy(
     if staging is None:
         raise RuntimeError(f"Cannot reserve temporary staging directory: {destination}")
     backup = None
+    activated = False
     try:
         shutil.copytree(source_skill, staging, symlinks=False)
         shutil.copyfile(version_file, staging / "VERSION")
@@ -1487,7 +1489,8 @@ def _atomic_skill_copy(
             os.replace(staging, destination)
             staging = None
             _probe_skill_mcp_version(destination, expected_version)
-        except Exception:
+            activated = True
+        except Exception as activation_error:
             if destination.exists() and not destination.is_symlink() and backup is not None:
                 failed = destination.with_name(
                     f".{destination.name}.{secrets.token_hex(16)}.failed"
@@ -1501,13 +1504,16 @@ def _atomic_skill_copy(
                 try:
                     os.replace(backup, destination)
                     backup = None
-                except OSError:
-                    pass
+                except OSError as restore_error:
+                    raise RuntimeError(
+                        f"{activation_error}; rollback restoration failed ({restore_error}); "
+                        f"previous installation backup preserved at {backup}"
+                    ) from activation_error
             raise
     finally:
         if staging is not None and staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-        if backup is not None and backup.exists():
+        if activated and backup is not None and backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
 
 
@@ -3382,11 +3388,20 @@ def update_copy(
     resolved_destinations: list[Path] = []
     if targets:
         for name in targets:
-            resolved_destinations.append(COPY_TARGETS[name])
+            if name == "codex":
+                codex_candidates = [COPY_TARGETS["codex"], LEGACY_CODEX_COPY_TARGET]
+                recognized = [p for p in codex_candidates if _is_recognized_skill_copy(p)]
+                if recognized:
+                    resolved_destinations.extend(recognized)
+                else:
+                    existing = [p for p in codex_candidates if p.exists() or p.is_symlink()]
+                    resolved_destinations.extend(existing or [COPY_TARGETS["codex"]])
+            else:
+                resolved_destinations.append(COPY_TARGETS[name])
     if destinations:
         resolved_destinations.extend(Path(item).expanduser() for item in destinations)
     if not resolved_destinations:
-        for candidate_path in COPY_TARGETS.values():
+        for candidate_path in (*COPY_TARGETS.values(), LEGACY_CODEX_COPY_TARGET):
             if _is_recognized_skill_copy(candidate_path):
                 resolved_destinations.append(candidate_path)
     deduped: list[Path] = []

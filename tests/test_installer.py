@@ -5222,6 +5222,69 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("not signed", stderr.getvalue())
             self.assertEqual((destination / "VERSION").read_text(encoding="utf-8").strip(), "6.42.13")
 
+    def test_atomic_skill_copy_preserves_backup_when_rollback_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "skill-copy"
+            shutil.copytree(ROOT / "translate-native", destination)
+            (destination / "VERSION").write_text("6.42.13\n", encoding="utf-8")
+            real_replace = os.replace
+            calls = {"count": 0}
+
+            def flaky_replace(src: Path | str, dst: Path | str) -> None:
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    real_replace(src, dst)
+                    return
+                raise OSError("simulated sharing violation")
+
+            with mock.patch.object(INSTALLER.os, "replace", side_effect=flaky_replace):
+                with self.assertRaisesRegex(RuntimeError, "previous installation backup preserved at"):
+                    INSTALLER._atomic_skill_copy(
+                        ROOT / "translate-native",
+                        ROOT / "VERSION",
+                        destination,
+                        expected_version=(ROOT / "VERSION").read_text(encoding="utf-8-sig").strip(),
+                    )
+            backups = list(root.glob(".*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual((backups[0] / "VERSION").read_text(encoding="utf-8").strip(), "6.42.13")
+
+    def test_update_copy_target_codex_aligns_with_install_copy_and_legacy_codex_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upstream, _revision = self._copy_update_upstream(root, version="6.203.0")
+            agents_copy = root / ".agents" / "skills" / "translate-native"
+            legacy_copy = root / ".codex" / "skills" / "translate-native"
+            patched_targets = dict(INSTALLER.COPY_TARGETS, codex=agents_copy, agents=agents_copy)
+
+            # 1) Primary target matches install --copy --target codex (.agents/skills/translate-native)
+            shutil.copytree(ROOT / "translate-native", agents_copy)
+            (agents_copy / "VERSION").write_text("6.42.13\n", encoding="utf-8")
+            with mock.patch.object(INSTALLER, "REPO_URL", str(upstream)), \
+                 mock.patch.object(INSTALLER, "COPY_TARGETS", patched_targets), \
+                 mock.patch.object(INSTALLER, "LEGACY_CODEX_COPY_TARGET", legacy_copy), \
+                 mock.patch.object(INSTALLER, "OPERATION_LOCK", root / "operation.lock"), \
+                 mock.patch.object(INSTALLER, "UPDATE_CONFIG", root / "missing-updater.json"), \
+                 mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", root / "missing-paused.json"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(INSTALLER.update_copy(targets=["codex"]), 0)
+            self.assertEqual((agents_copy / "VERSION").read_text(encoding="utf-8").strip(), "6.203.0")
+
+            # 2) Legacy ~/.codex/skills/translate-native copy is also resolved when primary is absent
+            shutil.rmtree(agents_copy)
+            shutil.copytree(ROOT / "translate-native", legacy_copy)
+            (legacy_copy / "VERSION").write_text("6.42.13\n", encoding="utf-8")
+            with mock.patch.object(INSTALLER, "REPO_URL", str(upstream)), \
+                 mock.patch.object(INSTALLER, "COPY_TARGETS", patched_targets), \
+                 mock.patch.object(INSTALLER, "LEGACY_CODEX_COPY_TARGET", legacy_copy), \
+                 mock.patch.object(INSTALLER, "OPERATION_LOCK", root / "operation.lock"), \
+                 mock.patch.object(INSTALLER, "UPDATE_CONFIG", root / "missing-updater.json"), \
+                 mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", root / "missing-paused.json"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(INSTALLER.update_copy(targets=["codex"]), 0)
+            self.assertEqual((legacy_copy / "VERSION").read_text(encoding="utf-8").strip(), "6.203.0")
+
     @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_health_monitor_platform_schedulers_are_one_minute_and_non_overlapping(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
