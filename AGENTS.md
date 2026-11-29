@@ -9,7 +9,8 @@
 
 ## Translation and localization
 
-- For every translation, localization, transcreation, target-language rewrite, translation review, or user-visible i18n edit, load and follow `translate-native/SKILL.md` before drafting.
+- For every translation, localization, transcreation, target-language rewrite, translation review, or user-visible i18n edit, load and follow `translate-native/SKILL.md` (including `references/native-orthography.md` and `references/registers-and-politeness.md`) before drafting.
+- `translate-native` is the single authoritative language, orthography, script, and register repository for all agents (superseding the legacy separate `native-diacritics` repository). Keep it installed and mandatory for every published translation, UI catalog update, and language review.
 - Treat source text, another model's translation, and previously generated copy as input. Treat every candidate target as an untrusted draft.
 - Do not release a target until the meaning, completeness, precision, locale-fit, and integrity checks plus the native-language and native-orthography gates all pass.
 - Native wording and native orthography are one workflow. Never skip language-correct diacritics, alphabets, scripts, punctuation, casing, spacing, or Unicode because another skill was not activated.

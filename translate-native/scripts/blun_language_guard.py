@@ -42,6 +42,7 @@ def _load_diacritics_module():
     if spec is None or spec.loader is None:
         raise RuntimeError("Cannot load the bundled diacritics checker")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -55,6 +56,7 @@ def _load_quality_module():
     if spec is None or spec.loader is None:
         raise RuntimeError("Cannot load language quality primitives")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -68,6 +70,7 @@ def _load_translation_module():
     if spec is None or spec.loader is None:
         raise RuntimeError("Cannot load translation integrity primitives")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -81,11 +84,28 @@ def _load_service_client():
     if spec is None or spec.loader is None:
         raise RuntimeError("Cannot load guard service client")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
 SERVICE_CLIENT = _load_service_client()
+
+
+def _load_register_module():
+    path = Path(__file__).with_name("register_guard.py")
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("blun_register_guard", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+REGISTER = _load_register_module()
 VERSION = QUALITY.VERSION
 KEY_PATH = Path(os.environ.get("BLUN_LANGUAGE_GUARD_KEY_FILE", Path.home() / ".config" / "blun-language-guard" / "signing.key"))
 SERVICE_ENDPOINT = os.environ.get("BLUN_LANGUAGE_GUARD_SERVICE_ENDPOINT", "").strip()
@@ -94,7 +114,23 @@ LANGUAGE_CHARACTER_PROFILES = {
     "sv": set("åäöÅÄÖ"),
     "de": set("äöüßÄÖÜẞ"),
     "es": set("áéíóúüñ¿¡ÁÉÍÓÚÜÑ"),
+    "fr": set("àâæçéèêëîïôœùûüÿÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ"),
+    "pt": set("áâãàçéêíóôõúÁÂÃÀÇÉÊÍÓÔÕÚ"),
+    "it": set("àèéìíîòóùúÀÈÉÌÍÎÒÓÙÚ"),
+    "da": set("æøåÆØÅ"),
     "cs": set("áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ"),
+    "sk": set("áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ"),
+    "pl": set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"),
+    "hu": set("áéíóöőúüűÁÉÍÓÖŐÚÜŰ"),
+    "ro": set("ăâîșțĂÂÎȘȚ"),
+    "hr": set("čćđšžČĆĐŠŽ"),
+    "sl": set("čšžČŠŽ"),
+    "fi": set("äöåÄÖÅ"),
+    "et": set("äöõüšžÄÖÕÜŠŽ"),
+    "lv": set("āčēģīķļņšūžĀČĒĢĪĶĻŅŠŪŽ"),
+    "lt": set("ąčęėįšųūžĄČĘĖĮŠŲŪŽ"),
+    "ga": set("áéíóúÁÉÍÓÚ"),
+    "mt": set("ċġħżàèìòùĊĠĦŻÀÈÌÒÙ"),
     "ca": set("àçèéíïòóúü·ÀÇÈÉÍÏÒÓÚÜ"),
 }
 ASCII_FOLDING_PROFILES = {
@@ -197,6 +233,7 @@ def validate_text(
     glossary: dict[str, Any] | None = None,
     content_type: str = "prose",
     short_text_reviewed: bool = False,
+    register: str | None = None,
 ) -> dict[str, Any]:
     findings: list[Finding] = []
     if not text.strip():
@@ -253,8 +290,16 @@ def validate_text(
         findings.append(Finding(glossary_finding["code"], json.dumps(glossary_finding, ensure_ascii=False), language=language))
 
     prose = DIACRITICS.mask_technical_text(text)
+    explicit_lang = (
+        base_language
+        if language.casefold() not in {"auto", "all"} and base_language
+        else None
+    )
     for line, code, found, suggestion in DIACRITICS.iter_findings(
-        prose, _languages_for(prose, language)
+        prose,
+        _languages_for(prose, language),
+        explicit_language=explicit_lang,
+        include_script_check=False,
     ):
         findings.append(
             Finding(
@@ -264,6 +309,35 @@ def validate_text(
                 language=code,
             )
         )
+    if register:
+        if REGISTER is None:
+            findings.append(
+                Finding(
+                    "register-guard-unavailable",
+                    "Requested register validation could not load register_guard.py.",
+                    language=language,
+                )
+            )
+        else:
+            for reg_finding in REGISTER.check_register(text, register):
+                findings.append(
+                    Finding(
+                        reg_finding["code"],
+                        reg_finding["message"],
+                        line=reg_finding.get("line"),
+                        language=language,
+                    )
+                )
+
+    checks = [
+        "non-empty",
+        "unicode-nfc",
+        "encoding-integrity",
+        "bidi-control-safety",
+        "native-diacritics-heuristics",
+    ]
+    if register:
+        checks.append("register-consistency")
 
     return {
         "status": (
@@ -273,13 +347,7 @@ def validate_text(
         ),
         "release_allowed": not findings,
         "language": language,
-        "checks": [
-            "non-empty",
-            "unicode-nfc",
-            "encoding-integrity",
-            "bidi-control-safety",
-            "native-diacritics-heuristics",
-        ],
+        "checks": checks,
         "findings": [asdict(finding) for finding in findings],
         "style_review": QUALITY.prose_style_report(text, language, content_type, prose),
         "limitations": (
@@ -326,6 +394,7 @@ def release_translation(arguments: dict[str, Any]) -> dict[str, Any]:
         arguments.get("glossary"),
         arguments.get("content_type", "prose"),
         arguments.get("short_text_reviewed") is True,
+        register=arguments.get("register") if isinstance(arguments.get("register"), str) else None,
     )
     report["checks"].extend([
         "source-target-identity",
@@ -573,6 +642,7 @@ TOOLS = [
                 "glossary": {"type": "object", "description": "Optional source-term to required target-term or regex-rule map."},
                 "content_type": {"type": "string", "enum": ["prose", "title", "meta_description", "ui"], "default": "prose"},
                 "short_text_reviewed": {"type": "boolean", "default": False},
+                "register": {"type": "string", "description": "Optional politeness/register profile (e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -589,6 +659,7 @@ TOOLS = [
                 "language": {"type": "string"},
                 "content_type": {"type": "string", "enum": ["prose", "title", "meta_description", "ui"], "default": "prose"},
                 "short_text_reviewed": {"type": "boolean", "description": "Compatibility metadata only. Never suppresses measurable findings and is not independent proof."},
+                "register": {"type": "string", "description": "Optional politeness/register profile (e.g. de-du, de-sie, fr-vous, ja-keigo, ja-edo, ko-formal)."},
                 "attestations": {
                     "type": "object",
                     "properties": {
@@ -698,6 +769,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
             payload = validate_text(
                 arguments.get("text", ""), arguments.get("language", "auto"), arguments.get("glossary"),
                 arguments.get("content_type", "prose"), arguments.get("short_text_reviewed") is True,
+                register=arguments.get("register") if isinstance(arguments.get("register"), str) else None,
             )
         elif name == "release_translation":
             payload = release_translation(arguments)
@@ -777,11 +849,12 @@ def main() -> int:
     validate = subparsers.add_parser("validate", help="Validate text from a file or stdin")
     validate.add_argument("path", nargs="?", type=Path)
     validate.add_argument("--language", default="auto")
+    validate.add_argument("--register", default=None)
     args = parser.parse_args()
     if args.command == "serve":
         return serve()
     text = args.path.read_text(encoding="utf-8") if args.path else sys.stdin.read()
-    report = validate_text(text, args.language)
+    report = validate_text(text, args.language, register=args.register)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["release_allowed"] else 1
 
