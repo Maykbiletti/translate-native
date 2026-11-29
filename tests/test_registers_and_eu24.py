@@ -43,7 +43,7 @@ def run_checker(
             [sys.executable, str(CHECKER), "--language", language, *extra_args, str(path)],
             capture_output=True,
             check=False,
-            text=True,
+            text=True, encoding="utf-8",
         )
 
 
@@ -171,7 +171,7 @@ class EU24AndCatalogTests(unittest.TestCase):
             input="Fuer dich geprueft.",
             capture_output=True,
             check=False,
-            text=True,
+            text=True, encoding="utf-8",
         )
         self.assertEqual(res.returncode, 1)
         self.assertIn("<stdin>:1", res.stdout)

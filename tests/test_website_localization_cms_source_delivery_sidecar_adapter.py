@@ -7,13 +7,12 @@ import json
 import sqlite3
 import sys
 import tempfile
+import os
 import unittest
 from pathlib import Path
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import (
-    test_website_localization_cms_source_delivery_client as sidecar_support,
-)
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery_client as sidecar_support
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -302,6 +301,7 @@ class SidecarOutboxAdapterTests(unittest.TestCase):
         removal = self.adapter.submit_removal(cancellation, max_attempts=3)
         self.assertEqual(removal["operation"], "cancellation")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS sidecar runtime requires canonical POSIX paths and permissions")
     def test_real_contract_pinned_sidecar_accepts_one_durable_outer_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "sidecar.sqlite3"

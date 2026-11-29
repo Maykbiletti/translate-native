@@ -170,15 +170,18 @@ class DurableBenchmarkReportWatcherTests(unittest.TestCase):
             replacement = self.watcher(
                 replacement_client, sqlite3.connect(path),
             )
-            outcome = replacement.run_once("replacement", now=200)
+            try:
+                outcome = replacement.run_once("replacement", now=200)
 
-            self.assertFalse(outcome.attempted)
-            self.assertEqual(outcome.state, "succeeded")
-            self.assertEqual(
-                replacement.status(now=200).report_sha256,
-                expected_sha256,
-            )
-            self.assertEqual(replacement_client.calls, 0)
+                self.assertFalse(outcome.attempted)
+                self.assertEqual(outcome.state, "succeeded")
+                self.assertEqual(
+                    replacement.status(now=200).report_sha256,
+                    expected_sha256,
+                )
+                self.assertEqual(replacement_client.calls, 0)
+            finally:
+                replacement.connection.close()
 
     def test_valid_block_report_is_fetched_successfully_but_health_blocks_claim(self):
         value = report(status="BLOCK")
@@ -254,15 +257,17 @@ class DurableBenchmarkReportWatcherTests(unittest.TestCase):
 
             client = Client([Snapshot()])
             second = self.watcher(client, sqlite3.connect(path))
+            try:
+                active = second.run_once("replacement", now=109)
+                recovered = second.run_once("replacement", now=111)
 
-            active = second.run_once("replacement", now=109)
-            recovered = second.run_once("replacement", now=111)
-
-            self.assertFalse(active.attempted)
-            self.assertEqual((recovered.state, recovered.attempt), (
-                "succeeded", 1,
-            ))
-            self.assertEqual(client.calls, 1)
+                self.assertFalse(active.attempted)
+                self.assertEqual((recovered.state, recovered.attempt), (
+                    "succeeded", 1,
+                ))
+                self.assertEqual(client.calls, 1)
+            finally:
+                second.connection.close()
 
     def test_expired_final_attempt_becomes_terminal_without_another_call(self):
         client = Client([Snapshot()])
@@ -403,17 +408,21 @@ class DurableBenchmarkReportWatcherTests(unittest.TestCase):
             )
             for changed, options in scenarios:
                 with self.subTest(options=options):
-                    with self.assertRaises(
-                        WATCHER.BenchmarkWatcherBlocked
-                    ) as caught:
-                        self.watcher(
-                            changed, sqlite3.connect(path), **options,
+                    changed_connection = sqlite3.connect(path)
+                    try:
+                        with self.assertRaises(
+                            WATCHER.BenchmarkWatcherBlocked
+                        ) as caught:
+                            self.watcher(
+                                changed, changed_connection, **options,
+                            )
+                        self.assertEqual(
+                            str(caught.exception),
+                            "benchmark_watcher.state_invalid",
                         )
-                    self.assertEqual(
-                        str(caught.exception),
-                        "benchmark_watcher.state_invalid",
-                    )
-                    self.assertEqual(changed.calls, 0)
+                        self.assertEqual(changed.calls, 0)
+                    finally:
+                        changed_connection.close()
 
     def test_tampered_schema_and_state_fail_closed_without_client_call(self):
         client = Client([Snapshot()])

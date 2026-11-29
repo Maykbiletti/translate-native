@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import time
+import os
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,6 +98,7 @@ class Client:
         })
 
 
+@unittest.skipIf(os.name == "nt", "Durable benchmark watcher recovery runtime requires canonical POSIX filesystem paths and permissions")
 class RecoveryHTTPTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

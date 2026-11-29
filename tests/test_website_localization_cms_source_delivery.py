@@ -9,9 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from tests import test_website_localization_cms_client as cms_support
-
-
+import test_website_localization_cms_client as cms_support
 ROOT = Path(__file__).resolve().parents[1]
 
 

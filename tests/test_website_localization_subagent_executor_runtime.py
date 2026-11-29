@@ -162,6 +162,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
         self.assertEqual(replay, first)
         self.assertEqual(ACTIVE_BACKEND.starts, [])
 
+    @unittest.skipIf(os.name == "nt", "Atomic subagent drain latch explicitly requires protected POSIX storage")
     def test_reconcile_only_latch_is_persistent_and_deployment_bound(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -199,7 +200,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.drain["drain_id"], drain_id)
         runtime.close()
 
-        with sqlite3.connect(self.ledger) as connection:
+        with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
             connection.execute("""
                 INSERT INTO subagent_executor_jobs VALUES (
                     'legacy-retry',?,?,?,?,?,?,'not_started',1,0,128,'unit',1,
@@ -212,7 +213,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
                     "UPDATE subagent_executor_jobs SET status='dispatching' "
                     "WHERE execution_key='legacy-retry'"
                 )
-        with sqlite3.connect(self.ledger) as connection:
+        with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
             self.assertEqual(connection.execute(
                 "SELECT status FROM subagent_executor_jobs "
                 "WHERE execution_key='legacy-retry'"
@@ -226,6 +227,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
         with self.assertRaises(RUNTIME.SubagentExecutorRuntimeError):
             RUNTIME.open_subagent_executor_runtime(config)
 
+    @unittest.skipIf(os.name == "nt", "Atomic subagent drain latch explicitly requires protected POSIX storage")
     def test_reconcile_only_check_reports_content_free_drain_status(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         config = self.configuration([HOST_TEST.response_route(task)])
@@ -253,6 +255,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
             "executor_active_executions", "drained",
         })
 
+    @unittest.skipIf(os.name == "nt", "Atomic subagent drain latch explicitly requires protected POSIX storage")
     def test_begin_drain_survives_backend_readiness_failure(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         config = self.configuration([HOST_TEST.response_route(task)])
@@ -281,6 +284,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Atomic subagent drain latch explicitly requires protected POSIX storage")
     def test_drain_status_rejects_unknown_persisted_status(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         config = self.configuration([HOST_TEST.response_route(task)])
@@ -296,7 +300,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
             config, begin_drain=True,
         )
         try:
-            with sqlite3.connect(self.ledger) as connection:
+            with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
                 connection.execute("""
                     INSERT INTO subagent_executor_jobs VALUES (
                         'tampered-status',?,?,?,?,?,?,'runing',1,0,128,'unit',1,
@@ -309,6 +313,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Atomic subagent drain latch explicitly requires protected POSIX storage")
     def test_readiness_mode_matches_local_drain_and_fences_stale_dispatch(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         config = self.configuration([HOST_TEST.response_route(task)])
@@ -316,7 +321,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
             config, initialize_ledger=True,
         )
         runtime.close()
-        with sqlite3.connect(self.ledger) as connection:
+        with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
             connection.execute("""
                 INSERT INTO subagent_executor_jobs VALUES (
                     'crashed-dispatch',?,?,?,?,?,?,'dispatching',1,0,128,
@@ -336,7 +341,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
             config, begin_drain=True,
         )
         try:
-            with sqlite3.connect(self.ledger) as connection:
+            with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
                 status = connection.execute(
                     "SELECT status FROM subagent_executor_jobs "
                     "WHERE execution_key='crashed-dispatch'"
@@ -430,7 +435,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
         runtime.close()
 
         def replace_binding():
-            with sqlite3.connect(self.ledger) as connection:
+            with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
                 connection.execute(
                     "UPDATE subagent_executor_deployment "
                     "SET binding_sha256=? WHERE singleton=1", ("0" * 64,),

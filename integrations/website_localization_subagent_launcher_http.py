@@ -127,13 +127,18 @@ class URLTransport:
             "schema": WORKER_SCHEMA, "url": url, "headers": dict(headers),
             "body": base64.b64encode(body).decode("ascii"), "timeout": timeout,
         }
+        worker_env: dict[str, str] = {}
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "SystemDrive", "ProgramData", "WINDIR"):
+                if key in os.environ:
+                    worker_env[key] = os.environ[key]
         try:
             completed = subprocess.run(
                 [sys.executable, "-I", "-S", "-c", _TRANSPORT_WORKER_CODE],
                 input=_raw(worker_request, maximum=MAX_WORKER_BYTES),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=max(0.001, float(timeout)), check=False,
-                env={}, start_new_session=os.name != "nt",
+                env=worker_env, start_new_session=os.name != "nt",
             )
         except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
             raise SubagentLauncherFailed("launcher.network", retryable=True) from None

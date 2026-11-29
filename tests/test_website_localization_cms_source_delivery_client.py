@@ -13,11 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import test_website_localization_cms_source_delivery as delivery_support
-from tests import test_website_localization_cms_source_delivery_http as http_support
-
-
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery as delivery_support
+import test_website_localization_cms_source_delivery_http as http_support
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -116,6 +114,7 @@ def replace_json(result, transform):
     return CLIENT.HTTPResult(result.status, headers, body)
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery runtime requires canonical POSIX filesystem paths and permissions")
 class SourceDeliveryClientTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0

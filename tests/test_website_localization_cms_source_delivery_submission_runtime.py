@@ -17,10 +17,8 @@ from unittest.mock import patch
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import test_website_localization_cms_source_delivery as delivery_support
-
-
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery as delivery_support
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -120,6 +118,7 @@ class NoNetworkTransport:
         raise AssertionError("network access was not expected")
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery HMAC runtime requires canonical POSIX filesystem paths and permissions")
 class SourceDeliverySubmissionRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0

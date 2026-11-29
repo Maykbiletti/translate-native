@@ -8,9 +8,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from tests import test_website_localization_cms_client as support
-
-
+import test_website_localization_cms_client as support
 ROOT = Path(__file__).resolve().parents[1]
 
 

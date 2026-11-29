@@ -39,13 +39,33 @@ class EnforcedDeliveryTests(unittest.TestCase):
         )
         return json.dumps({"target_text": target, "release_token": token}, ensure_ascii=False)
 
+    def _isolated_env(self, overrides: dict[str, str] | None = None) -> dict[str, str]:
+        env = dict(os.environ)
+        for key in (
+            "BLUN_LANGUAGE_GUARD_KEY",
+            "BLUN_LANGUAGE_GUARD_KEY_FILE",
+            "BLUN_LANGUAGE_GUARD_SERVICE_ENDPOINT",
+            "BLUN_LANGUAGE_GUARD_SERVICE_TOKEN",
+            "BLUN_LANGUAGE_GUARD_SERVICE_TOKEN_FILE",
+        ):
+            env.pop(key, None)
+        env["PYTHONUTF8"] = "1"
+        if overrides:
+            env.update(overrides)
+        return env
+
     def run_delivery(self, raw: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+        extra = list(arguments)
+        if "--policy-file" not in extra:
+            extra.extend(["--policy-file", str(Path(self.temporary.name) / "absent-delivery-policy.json")])
         return subprocess.run(
-            [sys.executable, str(PATH), "--key-file", str(self.key_path), *arguments],
+            [sys.executable, str(PATH), "--key-file", str(self.key_path), *extra],
             input=raw,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
+            env=self._isolated_env(),
         )
 
     def test_exact_signed_response_is_the_only_stdout(self) -> None:
@@ -123,16 +143,19 @@ class EnforcedDeliveryTests(unittest.TestCase):
             "print(json.dumps({'target_text': os.getenv('BLUN_LANGUAGE_GUARD_KEY', 'hidden'), 'release_token': 'none'}))\n",
             encoding="utf-8",
         )
-        environment = dict(os.environ)
-        environment["BLUN_LANGUAGE_GUARD_KEY"] = "secret-value"
-        environment["BLUN_LANGUAGE_GUARD_SERVICE_TOKEN"] = "service-secret-value"
+        environment = self._isolated_env({
+            "BLUN_LANGUAGE_GUARD_KEY": "secret-value",
+            "BLUN_LANGUAGE_GUARD_SERVICE_TOKEN": "service-secret-value",
+        })
         result = subprocess.run(
             [
                 sys.executable, str(PATH), "--key-file", str(self.key_path),
+                "--policy-file", str(Path(self.temporary.name) / "absent-delivery-policy.json"),
                 "--review-response", "--task-kind", "response", "--language", "de-DE", "--",
                 sys.executable, str(helper),
             ],
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
             env=environment,
@@ -570,12 +593,15 @@ class EnforcedDeliveryTests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable, str(PATH), "--key-file", str(missing),
+                "--policy-file", str(Path(self.temporary.name) / "absent-delivery-policy.json"),
                 "--review-response", "--task-kind", "response", "--language", "de-DE",
             ],
             input=self.envelope("Natürlich ist das möglich."),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
+            env=self._isolated_env(),
         )
         self.assertEqual(result.returncode, 1)
         self.assertFalse(missing.exists())

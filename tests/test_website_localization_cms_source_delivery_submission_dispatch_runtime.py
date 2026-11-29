@@ -12,11 +12,8 @@ import time
 import unittest
 from pathlib import Path
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import (
-    test_website_localization_cms_source_delivery_submission_client
-    as client_support,
-)
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery_submission_client as client_support
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +53,7 @@ class BlockingClient:
         return self.client.submit_removal(payload, **budgets)
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery HMAC runtime requires canonical POSIX filesystem paths and permissions")
 class SubmissionDispatchRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0

@@ -277,13 +277,16 @@ def _exclusive_lock(handle) -> Iterator[None]:
     if os.name == "nt":
         import msvcrt
 
-        handle.seek(0)
-        if not handle.read(1):
+        deadline = time.monotonic() + 30.0
+        while True:
             handle.seek(0)
-            handle.write("0")
-            handle.flush()
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
         try:
             yield
         finally:

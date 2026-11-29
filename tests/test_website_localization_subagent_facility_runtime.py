@@ -192,6 +192,7 @@ class FacilityRuntimeTests(unittest.TestCase):
             expected_routes_count=preflight["routes_checked"],
         )
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_finnish_roundtrip_and_restart_replay(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -223,6 +224,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertEqual(replay, first)
         self.assertEqual(json.loads(self.driver_state.read_text())["starts"], 1)
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_reconcile_only_latch_is_persistent_and_instance_bound(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -285,6 +287,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         with self.assertRaises(RUNTIME.SubagentFacilityRuntimeError):
             RUNTIME.open_subagent_facility_runtime(config)
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_reconcile_only_check_reports_content_free_drain_status(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         config = self.configuration([HOST_TEST.response_route(task)])
@@ -304,6 +307,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertEqual(status["active_executions"], 0)
         self.assertTrue(status["drained"])
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_begin_drain_survives_driver_preflight_failure(self):
         task, _control = HOST_TEST.response_request("mt-MT")
         config = self.configuration([HOST_TEST.response_route(task)])
@@ -330,6 +334,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_restart_reconciles_provider_completion_before_facility_commit(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -382,6 +387,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertEqual(recovered["execution"]["response"]["locale"], "fi-FI")
         self.assertEqual(json.loads(self.driver_state.read_text())["starts"], 1)
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_facility_ledger_instance_is_persistent_and_unique(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -415,6 +421,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             second.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_maltese_runtime_preserves_two_isolated_phases(self):
         routes, _captures = HOST_TEST.website_routes(["mt-MT"])
         config = self.configuration(routes)
@@ -434,6 +441,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertTrue(result["release_required"])
         self.assertEqual(json.loads(self.driver_state.read_text())["starts"], 2)
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_real_url_transport_reaches_facility_and_executor_runtime(self):
         fi_task, fi_control = HOST_TEST.response_request("fi-FI")
         fi_route = HOST_TEST.response_route(fi_task)
@@ -582,6 +590,7 @@ class FacilityRuntimeTests(unittest.TestCase):
             server_thread.join(2)
             facility_runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_backend_bootstrap_rejects_route_drift_and_existing_ledger(self):
         fi_task, _control = HOST_TEST.response_request("fi-FI")
         fi_route = HOST_TEST.response_route(fi_task)
@@ -701,6 +710,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             active.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_live_preflight_failure_blocks_new_start_then_recovers(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -797,6 +807,7 @@ class FacilityRuntimeTests(unittest.TestCase):
             preflight.assert_not_called()
         self.assertFalse(self.ledger.exists())
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_deployment_drift_and_unsafe_files_fail_before_readiness(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -821,6 +832,7 @@ class FacilityRuntimeTests(unittest.TestCase):
                     config, initialize_ledger=True,
                 )
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_invalid_driver_capabilities_fail_before_ledger(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -856,6 +868,7 @@ class FacilityRuntimeTests(unittest.TestCase):
             )
         self.assertFalse(self.ledger.exists())
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_closed_runtime_fails_closed(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -873,6 +886,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertTrue(statuses[0].startswith("503"))
         self.assertIn(b"runtime_unavailable", response)
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_check_cli_reports_only_after_active_preflight(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -907,6 +921,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         self.assertTrue(self.ledger.exists())
         self.assertFalse(self.driver_state.exists())
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_second_runtime_cannot_fence_a_live_dispatch_owner(self):
         task, _control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -922,6 +937,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_driver_call_is_killed_at_hard_deadline(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -974,6 +990,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_driver_cleanup_remains_inside_hard_deadline(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -1016,6 +1033,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_driver_config_cannot_change_after_runtime_preflight(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -1047,6 +1065,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_terminal_driver_rejection_stays_terminal_across_worker(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)
@@ -1095,6 +1114,7 @@ class FacilityRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Protected subagent facility runtime explicitly requires POSIX process isolation")
     def test_driver_worker_ignores_ambient_python_startup_paths(self):
         task, control = HOST_TEST.response_request("fi-FI")
         route = HOST_TEST.response_route(task)

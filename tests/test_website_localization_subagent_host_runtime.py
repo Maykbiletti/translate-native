@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import py_compile
+import contextlib
 import sqlite3
 import tempfile
 import threading
@@ -220,14 +221,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.ledger.read_bytes(), before)
 
         self.ledger.unlink()
-        with sqlite3.connect(self.ledger) as connection:
+        with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
             connection.execute("CREATE TABLE foreign_state(value TEXT)")
         if os.name != "nt":
             self.ledger.chmod(0o600)
         with self.assertRaisesRegex(
                 RUNTIME.ReviewHostRuntimeError, "not an initialized deployment"):
             RUNTIME.open_review_host_runtime(config, initialize_ledger=True)
-        with sqlite3.connect(self.ledger) as connection:
+        with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
             self.assertEqual(
                 connection.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
@@ -304,6 +305,7 @@ class RuntimeTests(unittest.TestCase):
             {"endpoint": "synthetic://isolated-reviewers"},
         ])
 
+    @unittest.skipIf(os.name == "nt", "Windows filenames cannot contain '?'")
     def test_literal_sqlite_uri_characters_address_exact_ledger(self):
         self.ledger = self.root / "review-host.sqlite3?tenant=one#state"
         task, control = ENDPOINT.response_request("fi-FI")

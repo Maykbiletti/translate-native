@@ -119,14 +119,14 @@ class LanguageGatewayTests(unittest.TestCase):
         accepted = subprocess.run(
             [sys.executable, str(PRE_OUTPUT)],
             input="\ufeff" + json.dumps(base_request, ensure_ascii=False),
-            text=True, capture_output=True, check=False, env=environment,
+            text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
         )
         self.assertEqual(accepted.returncode, 1, accepted.stdout + accepted.stderr)
         edited = dict(base_request, target_text=target + " Wirklich.")
         rejected = subprocess.run(
             [sys.executable, str(PRE_OUTPUT)],
             input=json.dumps(edited, ensure_ascii=False),
-            text=True, capture_output=True, check=False, env=environment,
+            text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
         )
         self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
 
@@ -146,7 +146,7 @@ class LanguageGatewayTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, str(hook)],
                     input=json.dumps(request, ensure_ascii=False),
-                    text=True, capture_output=True, check=False, env=environment,
+                    text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertFalse(missing.exists())
@@ -166,7 +166,7 @@ class LanguageGatewayTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, str(hook)],
                     input=json.dumps(request, ensure_ascii=False),
-                    text=True, capture_output=True, check=False,
+                    text=True, encoding="utf-8", capture_output=True, check=False,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("isolated guard service", result.stdout)
@@ -191,7 +191,7 @@ class LanguageGatewayTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, str(hook)],
                     input=json.dumps(request, ensure_ascii=False),
-                    text=True, capture_output=True, check=False, env=environment,
+                    text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("broader than owner-only", result.stdout)
@@ -215,7 +215,7 @@ class LanguageGatewayTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, str(hook)],
                     input=json.dumps(request, ensure_ascii=False),
-                    text=True, capture_output=True, check=False, env=environment,
+                    text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("signing key is invalid", result.stdout)
@@ -243,7 +243,7 @@ class LanguageGatewayTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, str(hook)],
                     input=json.dumps(request, ensure_ascii=False),
-                    text=True, capture_output=True, check=False, env=environment,
+                    text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("signing key is invalid", result.stdout)

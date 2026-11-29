@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import contextlib
 import io
+import shutil
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,23 @@ assert SPEC and SPEC.loader
 INSTALLER = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = INSTALLER
 SPEC.loader.exec_module(INSTALLER)
+
+
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
 
 
 class InstallerTests(unittest.TestCase):
@@ -116,8 +134,7 @@ class InstallerTests(unittest.TestCase):
         marketplace_ready = root / "marketplace-ready"
         calls = root / "claude-calls.jsonl"
         advertised_version = new_version if advertised_version is None else advertised_version
-        executable = root / "claude"
-        executable.write_text(
+        script_body = (
             "#!/usr/bin/env python3\n"
             "import json, pathlib, sys\n"
             f"state = pathlib.Path({str(state)!r})\n"
@@ -140,12 +157,23 @@ class InstallerTests(unittest.TestCase):
             "    raise SystemExit(0)\n"
             "if args == ['plugin', 'update', 'translate-native@blun-language-tools', '--scope', 'user']:\n"
             + ("    raise SystemExit(1)\n" if fail_update else f"    state.write_text({new_version!r})\n    raise SystemExit(0)\n")
-            + "raise SystemExit(2)\n",
-            encoding="utf-8",
+            + "raise SystemExit(2)\n"
         )
+        if os.name == "nt":
+            impl = root / "claude_impl.py"
+            impl.write_text(script_body, encoding="utf-8")
+            executable = root / "claude.cmd"
+            executable.write_text(
+                f'@echo off\r\n"{sys.executable}" "{impl}" %*\r\n',
+                encoding="utf-8",
+            )
+            return executable, state
+        executable = root / "claude"
+        executable.write_text(script_body, encoding="utf-8")
         executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
         return executable, state
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_atomic_symlink_is_idempotent_and_refuses_real_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -160,6 +188,7 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 INSTALLER.atomic_symlink(source, destination)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_atomic_symlink_preserves_existing_staging_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -181,6 +210,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(collision.read_text(encoding="utf-8"), "keep random collision\n")
             self.assertFalse(destination.with_name(f".{destination.name}.reserved.new").exists())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_atomic_symlink_preserves_concurrently_replaced_target(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -212,6 +242,8 @@ class InstallerTests(unittest.TestCase):
                 [],
             )
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_rejects_links_before_starting_runtime(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -230,6 +262,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(service.is_symlink())
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve me\n")
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_rejects_hard_links_and_special_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -247,6 +280,7 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not a regular file"):
                     INSTALLER._write_service_definition(fifo, "replacement\n")
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_rejects_oversize_and_open_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -263,6 +297,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER._write_service_definition(broad, "replacement\n")
                 self.assertEqual(broad.read_text(encoding="utf-8"), "original\n")
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_preserves_concurrently_replaced_target(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -288,6 +323,8 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(list(root.glob(".guard.service.*.tmp")), [])
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_rejects_unsafe_parent_before_starting_runtime(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -327,6 +364,8 @@ class InstallerTests(unittest.TestCase):
             runner.assert_not_called()
             self.assertEqual(list(redirected.iterdir()), [])
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_preserves_parent_exchanged_during_write(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -357,6 +396,8 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((detached / "blun-language-guard-health.service").is_file())
             self.assertEqual(list(detached.glob(".*.tmp")), [])
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_removal_rejects_unsafe_or_foreign_state(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -402,6 +443,7 @@ class InstallerTests(unittest.TestCase):
                         INSTALLER.remove_health_monitor(home)
                 runner.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_removal_preserves_concurrent_replacement(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -443,6 +485,8 @@ class InstallerTests(unittest.TestCase):
                 "concurrent user file\n",
             )
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_removal_rejects_unsafe_parent_before_commands(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -500,6 +544,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.remove_health_monitor(home)
             runner.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_removal_keeps_missing_directory_compatible(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -510,6 +555,8 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(runner.call_count, 2)
             self.assertFalse((home / ".config").exists())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_service_definition_removal_blocks_parent_exchange_before_commands(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -549,6 +596,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((detached / "blun-language-guard-health.service").is_file())
             self.assertTrue((detached / "blun-language-guard-health.timer").is_file())
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_health_service_definitions_install_and_remove_on_linux_and_macos(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -568,6 +616,7 @@ class InstallerTests(unittest.TestCase):
             plist = home / "Library" / "LaunchAgents" / "ai.blun.language-guard-health.plist"
             self.assertFalse(plist.exists())
 
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_updater_and_mcp_service_definitions_remove_when_managed(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:
@@ -598,6 +647,7 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse((agents / "ai.blun.language-guard-updater.plist").exists())
             self.assertFalse((agents / "ai.blun.language-guard-mcp.plist").exists())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_blun_mcp_merge_preserves_servers_and_protects_config_state(self) -> None:
         entry = {
             "command": "python3",
@@ -648,6 +698,7 @@ class InstallerTests(unittest.TestCase):
                 entry,
             )
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX file-type and permission tests")
     def test_blun_mcp_merge_rejects_unsafe_files_without_changing_targets(self) -> None:
         entry = {"command": "python3"}
@@ -706,6 +757,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(config.read_text(encoding="utf-8"), '{"mcpServers": {}}\n')
             self.assertFalse(config.with_suffix(".json.bak").exists())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX symbolic-link test")
     def test_blun_install_preflights_config_before_runtime_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -759,6 +811,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(changed.read_text(encoding="utf-8"), "local work\n")
                 self.assertFalse((active / "new-runtime.txt").exists())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_rechecks_dirty_or_moved_checkout_after_candidate_preflight(self) -> None:
         for change_kind in ("dirty", "new-head"):
             with self.subTest(change_kind=change_kind), tempfile.TemporaryDirectory() as directory:
@@ -934,6 +987,7 @@ class InstallerTests(unittest.TestCase):
                     guard_restart.assert_not_called()
                     mcp_restart.assert_not_called()
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_runtime_rollback_preserves_exchanged_created_artifact(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1067,6 +1121,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(guard_restart.call_count, 1)
                 mcp_restart.assert_not_called()
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_rollback_helpers_preserve_exchanged_artifacts_and_config(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1303,6 +1358,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(INSTALLER.rollback(), 2)
             self.assertEqual(INSTALLER._run(["git", "rev-parse", "HEAD"], repository).stdout.strip(), current)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_rollback_refuses_mismatched_claude_plugin_before_reset(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1641,6 +1697,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_PAUSED_CONFIG, INSTALLER.UPDATE_STATE = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_atomic_json_does_not_follow_predictable_temporary_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1662,6 +1719,7 @@ class InstallerTests(unittest.TestCase):
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(policy.stat().st_mode), 0o600)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_policy_loader_rejects_links_special_files_size_and_invalid_schema(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1701,6 +1759,7 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Unsafe updater policy file type"):
                     INSTALLER._load_update_policy(fifo)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_state_loader_rejects_unsafe_files_and_invalid_schema(self) -> None:
         original = INSTALLER.UPDATE_STATE
         with tempfile.TemporaryDirectory() as directory:
@@ -1774,6 +1833,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.UPDATE_STATE = original
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_public_update_paths_reject_linked_state_before_commands(self) -> None:
         originals = (
@@ -1823,6 +1883,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.UPDATE_STATE,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_auto_update_status_and_run_reject_linked_policy_without_worker_call(self) -> None:
         originals = (INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_PAUSED_CONFIG, INSTALLER.UPDATE_STATE)
         with tempfile.TemporaryDirectory() as directory:
@@ -1891,6 +1952,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_PAUSED_CONFIG, INSTALLER.UPDATE_STATE = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_auto_update_disable_rejects_linked_policy_before_scheduler_change(self) -> None:
         originals = (INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_PAUSED_CONFIG)
@@ -1946,6 +2008,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_PAUSED_CONFIG = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_auto_update_enable_rejects_linked_paused_policy_before_active_write(self) -> None:
         originals = (INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_PAUSED_CONFIG)
@@ -2170,6 +2233,7 @@ class InstallerTests(unittest.TestCase):
                         self.assertEqual(INSTALLER.update(), 2)
                     updater.assert_not_called()
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_failed_candidate_preflight_preserves_repository_and_runtimes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2210,6 +2274,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertFalse(any(call[:2] == ["plugin", "update"] for call in calls))
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_state_exchange_during_candidate_preflight_blocks_activation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2258,6 +2323,7 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("activation is blocked", errors.getvalue())
             guard_restart.assert_not_called()
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_update_health_publication_preserves_exchanged_policy_and_state(self) -> None:
         for exchanged in ("policy", "state"):
             with self.subTest(exchanged=exchanged), tempfile.TemporaryDirectory() as directory:
@@ -2479,6 +2545,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_STATE = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_missing_health_state_migrates_claude_installation_on_next_wake(self) -> None:
         originals = (
             INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_STATE, INSTALLER.HEALTH_STATE,
@@ -2515,6 +2582,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.HEALTH_CONFIG, INSTALLER.TARGETS,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_explicitly_disabled_health_monitor_is_not_reinstalled(self) -> None:
         originals = (
             INSTALLER.UPDATE_CONFIG, INSTALLER.UPDATE_STATE, INSTALLER.HEALTH_STATE,
@@ -2568,6 +2636,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_health_monitor_remove_rejects_unsafe_files_before_schedule_change(self) -> None:
         originals = (INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE)
@@ -2715,12 +2784,17 @@ class InstallerTests(unittest.TestCase):
             root = Path(directory)
             unavailable = INSTALLER.claude_plugin_status("6.8.0", str(root / "missing-claude"))
             self.assertEqual(unavailable["reason"], "claude-command-unavailable")
-            executable = root / "claude"
-            executable.write_text(
-                "#!/usr/bin/env python3\nimport json\nprint(json.dumps([]))\n",
-                encoding="utf-8",
-            )
-            executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+            executable = root / ("claude.cmd" if os.name == "nt" else "claude")
+            if os.name == "nt":
+                impl = root / "claude_empty.py"
+                impl.write_text("import json\nprint(json.dumps([]))\n", encoding="utf-8")
+                executable.write_text(f'@echo off\r\n"{sys.executable}" "{impl}" %*\r\n', encoding="utf-8")
+            else:
+                executable.write_text(
+                    "#!/usr/bin/env python3\nimport json\nprint(json.dumps([]))\n",
+                    encoding="utf-8",
+                )
+                executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
             result = INSTALLER.update_claude_plugin("6.8.0", str(executable))
             self.assertFalse(result["attempted"])
             self.assertEqual(result["status"]["reason"], "plugin-not-installed")
@@ -2784,6 +2858,7 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "invalid size"):
                 INSTALLER.ensure_signing_key(key)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_signing_key_does_not_follow_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2830,6 +2905,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.ensure_signing_key(key)
             self.assertEqual(alias.read_bytes(), key.read_bytes())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_signing_key_rejects_unsafe_parent_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2882,6 +2958,7 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(key.exists())
             self.assertEqual((root / "guard-old" / "signing.key").stat().st_size, 32)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_signing_key_inspection_rejects_unsafe_parent_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2970,6 +3047,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.SIGNING_KEY,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_install_delivery_boundary_rejects_unsafe_policy_before_mutation(self) -> None:
         originals = (
@@ -3051,6 +3129,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.SIGNING_KEY,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_install_delivery_boundary_rejects_unsafe_policy_parent_before_mutation(self) -> None:
         originals = (
@@ -3141,6 +3220,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.SIGNING_KEY,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_delivery_policy_reader_rejects_unsafe_parents_without_creating_missing_paths(self) -> None:
         original = INSTALLER.DELIVERY_POLICY
@@ -3280,6 +3360,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.AUDIT_LOG,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_persistent_guard_uses_existing_response_review_configuration(self) -> None:
         original = INSTALLER.RESPONSE_REVIEW_CONFIG
         with tempfile.TemporaryDirectory() as directory:
@@ -3311,6 +3392,7 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "invalid size"):
                 INSTALLER.ensure_service_token(token)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_service_token_does_not_follow_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3358,6 +3440,7 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "changed while reading"):
                     INSTALLER._read_protected_service_token_at(token, None)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_service_token_rejects_unsafe_parent_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3418,6 +3501,7 @@ class InstallerTests(unittest.TestCase):
             old_token = root / "guard-old" / "service.token"
             self.assertGreaterEqual(len(old_token.read_text(encoding="ascii").strip()), 32)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_service_token_reader_rejects_unsafe_parent_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3511,6 +3595,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.MCP_HTTP_TOKEN,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_mcp_http_token_creation_rejects_links_and_legacy_temporary_path(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3553,6 +3638,7 @@ class InstallerTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "additional hard links"):
                         consumer(token)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_mcp_http_token_rejects_unsafe_parent_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3631,6 +3717,7 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "changed while reading"):
                     INSTALLER._read_protected_mcp_http_token_at(token, None)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX directory safety test")
     def test_mcp_http_token_reader_rejects_unsafe_parent_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3698,6 +3785,7 @@ class InstallerTests(unittest.TestCase):
                 "a" * 64 + "\n",
             )
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_mcp_probe_rejects_linked_access_token_before_network(self) -> None:
         original = INSTALLER.MCP_HTTP_TOKEN
@@ -3716,6 +3804,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.MCP_HTTP_TOKEN = original
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_mcp_runtime_rejects_linked_token_before_command_mutation(self) -> None:
         original = INSTALLER.MCP_HTTP_TOKEN
         with tempfile.TemporaryDirectory() as directory:
@@ -3798,6 +3887,7 @@ class InstallerTests(unittest.TestCase):
                 INSTALLER.configure_claude_mcp(config)
             self.assertEqual(config.read_text(encoding="utf-8"), "{broken")
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX file-type and permission tests")
     def test_claude_configuration_rejects_unsafe_files_without_changing_targets(self) -> None:
         cases = ("symlink", "hardlink", "fifo", "permissions", "oversized")
@@ -3891,6 +3981,7 @@ class InstallerTests(unittest.TestCase):
                 '{"theme": "concurrent", "mcpServers": {}}\n',
             )
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX symbolic-link test")
     def test_claude_install_preflights_config_before_runtime_mutation(self) -> None:
         original = INSTALLER.CLAUDE_CONFIG
@@ -3960,6 +4051,7 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "invalid|root must|must be an object"):
                     INSTALLER.project_mcp_shadows(nested)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX file-type and permission tests")
     def test_project_mcp_shadow_scan_rejects_unsafe_files(self) -> None:
         cases = ("symlink", "hardlink", "fifo", "permissions", "oversized")
@@ -4079,6 +4171,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.OPERATION_LOCK = original
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipUnless(os.name != "nt", "POSIX ownership and link semantics")
     def test_unsafe_operation_lock_paths_block_without_removal(self) -> None:
         original = INSTALLER.OPERATION_LOCK
@@ -4119,6 +4212,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.OPERATION_LOCK = original
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipUnless(os.name != "nt", "POSIX directory and symlink semantics")
     def test_unsafe_operation_lock_parent_directories_block_without_redirecting(self) -> None:
         original = INSTALLER.OPERATION_LOCK
@@ -4355,6 +4449,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.OPERATION_LOCK = original
 
+    @unittest.skipIf(os.name == "nt", "POSIX dir_fd parent-directory pinning test")
     def test_operation_lock_parent_exchange_during_release_preserves_replacement(self) -> None:
         original = INSTALLER.OPERATION_LOCK
         with tempfile.TemporaryDirectory() as directory:
@@ -4514,6 +4609,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link and permission test")
     def test_health_monitor_rejects_links_and_open_permissions_without_repair(self) -> None:
         originals = (INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE, INSTALLER.OPERATION_LOCK)
@@ -4569,6 +4665,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.HEALTH_STATE = original
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     @unittest.skipIf(os.name == "nt", "POSIX link test")
     def test_update_blocks_unsafe_health_policy_before_candidate_execution(self) -> None:
         originals = (INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE)
@@ -4699,6 +4796,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.HEALTH_STATE, INSTALLER.OPERATION_LOCK = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_health_monitor_enrolls_and_repairs_an_installed_stale_claude_plugin(self) -> None:
         originals = (
             INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE, INSTALLER.UPDATE_CONFIG,
@@ -4740,6 +4838,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.OPERATION_LOCK, INSTALLER.TARGETS,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_health_monitor_auto_enrollment_preserves_replaced_policy(self) -> None:
         originals = (
             INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE, INSTALLER.OPERATION_LOCK,
@@ -4970,6 +5069,7 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.OPERATION_LOCK,
                 ) = originals
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_health_monitor_never_installs_a_missing_enrolled_claude_plugin(self) -> None:
         originals = (
             INSTALLER.HEALTH_CONFIG, INSTALLER.HEALTH_STATE, INSTALLER.UPDATE_CONFIG,
@@ -4982,8 +5082,7 @@ class InstallerTests(unittest.TestCase):
             claude_target = root / "claude-skill"
             claude_target.symlink_to(skill, target_is_directory=True)
             calls = root / "calls.jsonl"
-            executable = root / "claude"
-            executable.write_text(
+            script_body = (
                 "#!/usr/bin/env python3\n"
                 "import json, pathlib, sys\n"
                 f"calls = pathlib.Path({str(calls)!r})\n"
@@ -4992,10 +5091,17 @@ class InstallerTests(unittest.TestCase):
                 "if sys.argv[1:] == ['plugin', 'list', '--json']:\n"
                 "    print('[]')\n"
                 "    raise SystemExit(0)\n"
-                "raise SystemExit(9)\n",
-                encoding="utf-8",
+                "raise SystemExit(9)\n"
             )
-            executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+            if os.name == "nt":
+                impl = root / "claude_missing_impl.py"
+                impl.write_text(script_body, encoding="utf-8")
+                executable = root / "claude.cmd"
+                executable.write_text(f'@echo off\r\n"{sys.executable}" "{impl}" %*\r\n', encoding="utf-8")
+            else:
+                executable = root / "claude"
+                executable.write_text(script_body, encoding="utf-8")
+                executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
             INSTALLER.HEALTH_CONFIG = root / "health-config.json"
             INSTALLER.HEALTH_STATE = root / "health-state.json"
             INSTALLER.UPDATE_CONFIG = root / "missing-updater.json"
@@ -5025,6 +5131,98 @@ class InstallerTests(unittest.TestCase):
                     INSTALLER.OPERATION_LOCK, INSTALLER.TARGETS,
                 ) = originals
 
+    def _copy_update_upstream(self, root: Path, *, version: str = "6.200.0", failing_tests: bool = False) -> tuple[Path, str]:
+        upstream = root / "upstream"
+        upstream.mkdir()
+        self.assertEqual(INSTALLER._run(["git", "init"], upstream).returncode, 0)
+        self.assertEqual(INSTALLER._run(["git", "config", "user.email", "test@example.invalid"], upstream).returncode, 0)
+        self.assertEqual(INSTALLER._run(["git", "config", "user.name", "Test User"], upstream).returncode, 0)
+        (upstream / "VERSION").write_text(version + "\n", encoding="utf-8")
+        shutil.copytree(ROOT / "translate-native", upstream / "translate-native")
+        tests_dir = upstream / "tests"
+        tests_dir.mkdir()
+        (tests_dir / "test_smoke.py").write_text(
+            "import unittest\n\nclass SmokeTest(unittest.TestCase):\n"
+            + ("    def test_fail(self):\n        self.fail('boom')\n" if failing_tests else "    def test_ok(self):\n        self.assertTrue(True)\n"),
+            encoding="utf-8",
+        )
+        self.assertEqual(INSTALLER._run(["git", "add", "."], upstream).returncode, 0)
+        self.assertEqual(INSTALLER._run(["git", "commit", "-m", "candidate"], upstream).returncode, 0)
+        revision = INSTALLER._run(["git", "rev-parse", "HEAD"], upstream).stdout.strip()
+        return upstream, revision
+
+    def test_update_copy_updates_non_git_folder_copy_after_candidate_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upstream, _revision = self._copy_update_upstream(root, version="6.200.0")
+            destination = root / "claude-skill-copy"
+            shutil.copytree(ROOT / "translate-native", destination)
+            (destination / "VERSION").write_text("6.42.13\n", encoding="utf-8")
+            with mock.patch.object(INSTALLER, "REPO_URL", str(upstream)), \
+                 mock.patch.object(INSTALLER, "OPERATION_LOCK", root / "operation.lock"), \
+                 mock.patch.object(INSTALLER, "UPDATE_CONFIG", root / "missing-updater.json"), \
+                 mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", root / "missing-paused.json"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(INSTALLER.update_copy([destination]), 0)
+            self.assertEqual((destination / "VERSION").read_text(encoding="utf-8").strip(), "6.200.0")
+            INSTALLER._probe_skill_mcp_version(destination, "6.200.0")
+            self.assertEqual(list(root.glob(".*.bak")), [])
+            self.assertEqual(list(root.glob(".*.new")), [])
+
+    def test_update_copy_preserves_existing_copy_when_candidate_tests_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upstream, _revision = self._copy_update_upstream(root, version="6.201.0", failing_tests=True)
+            destination = root / "codex-skill-copy"
+            shutil.copytree(ROOT / "translate-native", destination)
+            (destination / "VERSION").write_text("6.42.13\n", encoding="utf-8")
+            stderr = io.StringIO()
+            with mock.patch.object(INSTALLER, "REPO_URL", str(upstream)), \
+                 mock.patch.object(INSTALLER, "OPERATION_LOCK", root / "operation.lock"), \
+                 mock.patch.object(INSTALLER, "UPDATE_CONFIG", root / "missing-updater.json"), \
+                 mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", root / "missing-paused.json"), \
+                 contextlib.redirect_stderr(stderr):
+                self.assertEqual(INSTALLER.update_copy([destination]), 1)
+            self.assertIn("Candidate update failed tests", stderr.getvalue())
+            self.assertEqual((destination / "VERSION").read_text(encoding="utf-8").strip(), "6.42.13")
+
+    def test_update_copy_refuses_foreign_directory_and_git_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            foreign = root / "foreign"
+            foreign.mkdir()
+            (foreign / "notes.txt").write_text("keep\n", encoding="utf-8")
+            git_dir = root / "git-skill"
+            shutil.copytree(ROOT / "translate-native", git_dir)
+            (git_dir / ".git").mkdir()
+            with mock.patch.object(INSTALLER, "OPERATION_LOCK", root / "operation.lock"), \
+                 mock.patch.object(INSTALLER, "UPDATE_CONFIG", root / "missing-updater.json"), \
+                 mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", root / "missing-paused.json"), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(INSTALLER.update_copy([foreign]), 2)
+                self.assertEqual(INSTALLER.update_copy([git_dir]), 2)
+            self.assertEqual((foreign / "notes.txt").read_text(encoding="utf-8"), "keep\n")
+
+    def test_update_copy_cannot_downgrade_saved_signed_commit_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upstream, _revision = self._copy_update_upstream(root, version="6.202.0")
+            destination = root / "skill-copy"
+            shutil.copytree(ROOT / "translate-native", destination)
+            (destination / "VERSION").write_text("6.42.13\n", encoding="utf-8")
+            policy = root / "updater.json"
+            INSTALLER._atomic_json(policy, {"enabled": True, "interval_hours": 24, "require_signed_commits": True})
+            stderr = io.StringIO()
+            with mock.patch.object(INSTALLER, "REPO_URL", str(upstream)), \
+                 mock.patch.object(INSTALLER, "OPERATION_LOCK", root / "operation.lock"), \
+                 mock.patch.object(INSTALLER, "UPDATE_CONFIG", policy), \
+                 mock.patch.object(INSTALLER, "UPDATE_PAUSED_CONFIG", root / "missing-paused.json"), \
+                 contextlib.redirect_stderr(stderr):
+                self.assertEqual(INSTALLER.update_copy([destination], require_signed_commits=False), 1)
+            self.assertIn("not signed", stderr.getvalue())
+            self.assertEqual((destination / "VERSION").read_text(encoding="utf-8").strip(), "6.42.13")
+
+    @unittest.skipIf(os.name == "nt", "POSIX systemd/LaunchAgent dir_fd service-definition test")
     def test_health_monitor_platform_schedulers_are_one_minute_and_non_overlapping(self) -> None:
         completed = INSTALLER.subprocess.CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as directory:

@@ -95,12 +95,17 @@ class DeadlineURLTransport:
             raise HTTP.HTTPReviewHostFailed("http.transport_invalid", retryable=False) from None
         if len(request) > MAX_TRANSPORT_MESSAGE_BYTES:
             raise HTTP.HTTPReviewHostFailed("http.request_invalid", retryable=False)
+        worker_env: dict[str, str] = {}
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "SystemDrive", "ProgramData", "WINDIR"):
+                if key in os.environ:
+                    worker_env[key] = os.environ[key]
         process = None
         try:
             process = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), "--transport-worker"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env={}, start_new_session=os.name != "nt",
+                env=worker_env, start_new_session=os.name != "nt",
             )
             output, _error = process.communicate(request, timeout=float(timeout))
         except subprocess.TimeoutExpired:

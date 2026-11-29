@@ -11,10 +11,8 @@ import time
 import unittest
 from pathlib import Path
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import test_website_localization_cms_source_delivery as delivery_support
-
-
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery as delivery_support
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -47,6 +45,7 @@ class BlockingClient(delivery_support.ScriptedClient):
         return super().submit_change(value, max_attempts=max_attempts)
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery runtime requires canonical POSIX filesystem paths and permissions")
 class SourceDeliveryRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0

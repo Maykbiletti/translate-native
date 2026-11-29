@@ -103,6 +103,23 @@ def authenticate(request, headers):
     return principal(request.get("site_id", "public-site"), scopes[request["path"]])
 
 
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
+
+
 class WSGITransport:
     def __init__(self, application):
         self.application = application
@@ -210,6 +227,7 @@ class DurableTerminalReceiverRuntimeTests(unittest.TestCase):
             time.sleep(0.005)
         raise AssertionError("condition was not reached")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable terminal receiver runtime requires canonical POSIX paths and permissions")
     def test_safe_file_runtime_accepts_and_reports_one_notification(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "terminal.sqlite3"
@@ -292,6 +310,7 @@ class DurableTerminalReceiverRuntimeTests(unittest.TestCase):
                     )
         runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable terminal receiver runtime requires canonical POSIX paths and permissions")
     def test_restart_replays_the_original_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "terminal.sqlite3"
@@ -340,6 +359,7 @@ class DurableTerminalReceiverRuntimeTests(unittest.TestCase):
                     )
                 self.assertFalse(path.exists())
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_unsafe_files_and_directories_block_before_sqlite(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -370,6 +390,7 @@ class DurableTerminalReceiverRuntimeTests(unittest.TestCase):
             finally:
                 root.chmod(0o700)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable terminal receiver runtime requires canonical POSIX paths and permissions")
     def test_path_replacement_and_permission_drift_block_every_access(self):
         for operation in ("replace", "permissions"):
             with (
@@ -1031,6 +1052,7 @@ class DurableTerminalReceiverRuntimeTests(unittest.TestCase):
         self.assertNotIn(secret, response.body.decode("utf-8"))
         runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable terminal receiver runtime requires canonical POSIX paths and permissions")
     def test_hosted_runtime_processes_notification_and_reports_readiness(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "terminal.sqlite3"

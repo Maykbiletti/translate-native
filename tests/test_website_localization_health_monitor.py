@@ -189,14 +189,18 @@ class DurableWebsiteLocalizationHealthMonitorTests(unittest.TestCase):
             first.connection.close()
 
             client = Client([report(checked_at=111)])
-            second = self.monitor(client, sqlite3.connect(path))
+            second_connection = sqlite3.connect(path)
+            try:
+                second = self.monitor(client, second_connection)
 
-            active = second.run_once("replacement", now=109)
-            recovered = second.run_once("replacement", now=111)
+                active = second.run_once("replacement", now=109)
+                recovered = second.run_once("replacement", now=111)
 
-            self.assertFalse(active.attempted)
-            self.assertEqual((recovered.attempted, recovered.attempt), (True, 2))
-            self.assertEqual(client.calls, 1)
+                self.assertFalse(active.attempted)
+                self.assertEqual((recovered.attempted, recovered.attempt), (True, 2))
+                self.assertEqual(client.calls, 1)
+            finally:
+                second_connection.close()
 
     def test_operator_can_rearm_terminal_state_but_not_live_lease(self):
         client = Client([

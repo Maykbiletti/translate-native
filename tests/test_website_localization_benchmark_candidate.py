@@ -120,15 +120,23 @@ class BenchmarkCandidateAcquisitionTests(unittest.TestCase):
         provider = SuccessfulProvider()
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "candidates.sqlite3")
-            with sqlite3.connect(database) as connection:
-                store = CANDIDATE.CandidateAcquisitionStore(connection)
-                first = self.resolve(store, provider)
-            with sqlite3.connect(database) as connection:
-                restarted = CANDIDATE.CandidateAcquisitionStore(connection)
-                second = self.resolve(
-                    restarted,
-                    None,
-                )
+            connection = sqlite3.connect(database)
+            try:
+                with connection:
+                    store = CANDIDATE.CandidateAcquisitionStore(connection)
+                    first = self.resolve(store, provider)
+            finally:
+                connection.close()
+            connection = sqlite3.connect(database)
+            try:
+                with connection:
+                    restarted = CANDIDATE.CandidateAcquisitionStore(connection)
+                    second = self.resolve(
+                        restarted,
+                        None,
+                    )
+            finally:
+                connection.close()
 
         self.assertEqual(first, second)
         self.assertEqual(first["candidate"], provider.candidate)
@@ -239,35 +247,38 @@ class BenchmarkCandidateAcquisitionTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "candidates.sqlite3")
-            with (
-                sqlite3.connect(database) as first_connection,
-                sqlite3.connect(database) as second_connection,
-            ):
-                first_store = CANDIDATE.CandidateAcquisitionStore(
-                    first_connection,
-                )
-                second_store = CANDIDATE.CandidateAcquisitionStore(
-                    second_connection,
-                )
-                first = first_store.save(
-                    self.job, self.policy, "customer-model-production", result,
-                    evidence_authority=self.authority, now=100,
-                )
-                repeated = second_store.save(
-                    self.job, self.policy, "customer-model-production", result,
-                    evidence_authority=self.authority, now=101,
-                )
-                with self.assertRaises(
-                    CANDIDATE.CandidateAcquisitionFailed,
-                ) as caught:
-                    second_store.save(
-                        self.job, self.policy, "customer-model-production", changed,
-                        evidence_authority=self.authority, now=102,
+            first_connection = sqlite3.connect(database)
+            second_connection = sqlite3.connect(database)
+            try:
+                with first_connection, second_connection:
+                    first_store = CANDIDATE.CandidateAcquisitionStore(
+                        first_connection,
                     )
-                retained = first_store.load(
-                    self.job, self.policy, "customer-model-production",
-                    evidence_authority=self.authority,
-                )
+                    second_store = CANDIDATE.CandidateAcquisitionStore(
+                        second_connection,
+                    )
+                    first = first_store.save(
+                        self.job, self.policy, "customer-model-production", result,
+                        evidence_authority=self.authority, now=100,
+                    )
+                    repeated = second_store.save(
+                        self.job, self.policy, "customer-model-production", result,
+                        evidence_authority=self.authority, now=101,
+                    )
+                    with self.assertRaises(
+                        CANDIDATE.CandidateAcquisitionFailed,
+                    ) as caught:
+                        second_store.save(
+                            self.job, self.policy, "customer-model-production", changed,
+                            evidence_authority=self.authority, now=102,
+                        )
+                    retained = first_store.load(
+                        self.job, self.policy, "customer-model-production",
+                        evidence_authority=self.authority,
+                    )
+            finally:
+                second_connection.close()
+                first_connection.close()
 
         self.assertEqual(first, repeated)
         self.assertEqual(retained, first)

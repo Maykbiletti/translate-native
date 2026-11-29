@@ -30,6 +30,13 @@ TARGETS = {
     "claude": Path.home() / ".claude" / "skills" / "translate-native",
     "blun": Path.home() / ".blun" / "skills" / "translate-native",
 }
+COPY_TARGETS = {
+    "claude": Path.home() / ".claude" / "skills" / "translate-native",
+    "codex": Path.home() / ".codex" / "skills" / "translate-native",
+    "agents": Path.home() / ".agents" / "skills" / "translate-native",
+    "blun": Path.home() / ".blun" / "skills" / "translate-native",
+    "antigravity": Path.home() / ".gemini" / "antigravity" / "skills" / "translate-native",
+}
 UPDATE_CONFIG = Path.home() / ".config" / "blun-language-guard" / "updater.json"
 UPDATE_PAUSED_CONFIG = Path.home() / ".config" / "blun-language-guard" / "updater.rollback-paused.json"
 UPDATE_STATE = Path.home() / ".config" / "blun-language-guard" / "update-state.json"
@@ -127,7 +134,26 @@ def atomic_symlink(source: Path, destination: Path) -> None:
         raise RuntimeError(f"Cannot reserve temporary installation link: {destination}")
     try:
         _assert_installed_symlink_unchanged(destination, expected)
-        os.replace(temporary, destination)
+        try:
+            os.replace(temporary, destination)
+        except PermissionError:
+            if os.name != "nt" or expected is None or not source.is_dir():
+                raise
+            backup = destination.with_name(
+                f".{destination.name}.{secrets.token_hex(16)}.old"
+            )
+            _assert_installed_symlink_unchanged(destination, expected)
+            os.replace(destination, backup)
+            try:
+                os.replace(temporary, destination)
+            except Exception:
+                try:
+                    os.replace(backup, destination)
+                except OSError:
+                    pass
+                raise
+            else:
+                backup.unlink(missing_ok=True)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1348,7 +1374,146 @@ def mcp_service(action: str) -> int:
     return 0
 
 
-def install(targets: list[str], *, autostart_service: bool = True) -> int:
+def _is_recognized_skill_copy(path: Path) -> bool:
+    if path.is_symlink() or not path.is_dir():
+        return False
+    if (path / ".git").exists():
+        return False
+    return (
+        (path / "SKILL.md").is_file()
+        and (path / "scripts" / "blun_language_guard.py").is_file()
+    )
+
+
+def _inspect_copy_destination(
+    destination: Path, *, allow_create: bool = False,
+) -> tuple[int, int, int, int, int, int] | None:
+    try:
+        details = destination.lstat()
+    except FileNotFoundError:
+        if not allow_create:
+            raise RuntimeError(
+                f"Skill folder copy does not exist: {destination} "
+                "(pass --allow-create to install a new copy)"
+            )
+        return None
+    except OSError as error:
+        raise RuntimeError(f"Cannot inspect copy destination: {destination}") from error
+    if stat.S_ISLNK(details.st_mode):
+        raise RuntimeError(
+            f"Refusing copy update on symlink target (use git update instead): {destination}"
+        )
+    if not stat.S_ISDIR(details.st_mode):
+        raise RuntimeError(f"Refusing to overwrite non-directory copy target: {destination}")
+    if (destination / ".git").exists():
+        raise RuntimeError(
+            f"Refusing copy update on Git checkout (use git update instead): {destination}"
+        )
+    if not _is_recognized_skill_copy(destination):
+        raise RuntimeError(
+            f"Refusing to overwrite unrecognized non-skill directory: {destination}"
+        )
+    return _installed_symlink_identity(details)
+
+
+def _probe_skill_mcp_version(skill_dir: Path, expected_version: str) -> None:
+    server = skill_dir / "scripts" / "blun_language_guard.py"
+    request = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {},
+    }) + "\n"
+    result = subprocess.run(
+        [sys.executable, str(server), "serve"],
+        input=request,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Installed skill MCP probe failed for {skill_dir}: {result.stderr.strip()}"
+        )
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError(f"Installed skill MCP returned no initialize response for {skill_dir}")
+    payload = json.loads(lines[0])
+    observed = payload.get("result", {}).get("serverInfo", {}).get("version")
+    if observed != expected_version:
+        raise RuntimeError(
+            f"Installed skill MCP version mismatch for {skill_dir}: "
+            f"expected {expected_version}, observed {observed}"
+        )
+
+
+def _atomic_skill_copy(
+    source_skill: Path,
+    version_file: Path,
+    destination: Path,
+    *,
+    expected_version: str,
+    allow_create: bool = False,
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    expected = _inspect_copy_destination(destination, allow_create=allow_create)
+    staging = None
+    for _attempt in range(16):
+        candidate = destination.with_name(
+            f".{destination.name}.{secrets.token_hex(16)}.new"
+        )
+        if candidate.exists() or candidate.is_symlink():
+            continue
+        staging = candidate
+        break
+    if staging is None:
+        raise RuntimeError(f"Cannot reserve temporary staging directory: {destination}")
+    backup = None
+    try:
+        shutil.copytree(source_skill, staging, symlinks=False)
+        shutil.copyfile(version_file, staging / "VERSION")
+        _probe_skill_mcp_version(staging, expected_version)
+        current = _inspect_copy_destination(destination, allow_create=allow_create)
+        if current != expected:
+            raise RuntimeError(f"Copy destination changed before replacement: {destination}")
+        if expected is not None:
+            backup = destination.with_name(
+                f".{destination.name}.{secrets.token_hex(16)}.bak"
+            )
+            os.replace(destination, backup)
+        try:
+            os.replace(staging, destination)
+            staging = None
+            _probe_skill_mcp_version(destination, expected_version)
+        except Exception:
+            if destination.exists() and not destination.is_symlink() and backup is not None:
+                failed = destination.with_name(
+                    f".{destination.name}.{secrets.token_hex(16)}.failed"
+                )
+                try:
+                    os.replace(destination, failed)
+                    shutil.rmtree(failed, ignore_errors=True)
+                except OSError:
+                    pass
+            if backup is not None and backup.exists():
+                try:
+                    os.replace(backup, destination)
+                    backup = None
+                except OSError:
+                    pass
+            raise
+    finally:
+        if staging is not None and staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def install(
+    targets: list[str], *, autostart_service: bool = True, copy_mode: bool = False,
+) -> int:
     blun_config = Path.home() / ".blun" / "mcp.json" if "blun" in targets else None
     if blun_config is not None:
         preflight_blun_mcp_config(blun_config)
@@ -1356,9 +1521,21 @@ def install(targets: list[str], *, autostart_service: bool = True) -> int:
         preflight_claude_config()
     root = repository_root()
     skill = root / "translate-native"
+    version_file = root / "VERSION"
+    expected_version = version_file.read_text(encoding="utf-8-sig").strip()
     for target in targets:
-        atomic_symlink(skill, TARGETS[target])
-        print(f"OK {target}: {TARGETS[target]} -> {skill}")
+        if copy_mode:
+            _atomic_skill_copy(
+                skill,
+                version_file,
+                TARGETS[target],
+                expected_version=expected_version,
+                allow_create=True,
+            )
+            print(f"OK {target} (copy): {TARGETS[target]} <- {skill}")
+        else:
+            atomic_symlink(skill, TARGETS[target])
+            print(f"OK {target}: {TARGETS[target]} -> {skill}")
     install_delivery_boundary(root)
     install_guard_runtime(root)
     if "claude" in targets:
@@ -1432,7 +1609,15 @@ def install(targets: list[str], *, autostart_service: bool = True) -> int:
 
 
 def _run(command: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
 
 
 def _find_claude_plugin(value: object) -> dict | None:
@@ -1811,7 +1996,14 @@ def doctor() -> int:
         '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
         '{"jsonrpc":"2.0","id":3,"method":"prompts/list"}\n'
     )
-    mcp = subprocess.run([sys.executable, str(server), "serve"], input=probe, text=True, capture_output=True, check=False)
+    mcp = subprocess.run(
+        [sys.executable, str(server), "serve"],
+        input=probe,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
     tools_ok = (
         mcp.returncode == 0
         and "release_response" in mcp.stdout
@@ -3154,7 +3346,11 @@ def _rollback_activated_update(
 def update(require_signed_commits: bool = False, claude_command: str | None = None) -> int:
     root = repository_root()
     if not (root / ".git").exists():
-        print("Update requires a Git checkout; reinstall from the latest release.", file=sys.stderr)
+        print(
+            "Update requires a Git checkout; for non-Git Windows folder copies use "
+            "'update-copy --target claude --target codex' (or '--destination <path>').",
+            file=sys.stderr,
+        )
         return 2
     try:
         signed_required = _effective_signed_commit_policy(require_signed_commits)
@@ -3167,6 +3363,122 @@ def update(require_signed_commits: bool = False, claude_command: str | None = No
         return 3
     try:
         return _update_unlocked(signed_required, claude_command)
+    finally:
+        _release_operation_lock(token)
+
+
+def update_copy(
+    destinations: list[Path] | None = None,
+    *,
+    targets: list[str] | None = None,
+    allow_create: bool = False,
+    require_signed_commits: bool = False,
+) -> int:
+    """Update non-Git skill folder copies (e.g. Windows without symlink privilege).
+
+    Enforces the exact same candidate test-suite and signature preconditions as
+    ``update()`` before atomically swapping each verified skill folder copy.
+    """
+    resolved_destinations: list[Path] = []
+    if targets:
+        for name in targets:
+            resolved_destinations.append(COPY_TARGETS[name])
+    if destinations:
+        resolved_destinations.extend(Path(item).expanduser() for item in destinations)
+    if not resolved_destinations:
+        for candidate_path in COPY_TARGETS.values():
+            if _is_recognized_skill_copy(candidate_path):
+                resolved_destinations.append(candidate_path)
+    deduped: list[Path] = []
+    seen_paths: set[str] = set()
+    for item in resolved_destinations:
+        key = os.path.normcase(str(item.resolve(strict=False)))
+        if key not in seen_paths:
+            seen_paths.add(key)
+            deduped.append(item)
+    if not deduped:
+        print(
+            "No non-Git translate-native skill folder copies were found; pass "
+            "--destination <path> (with --allow-create for a fresh copy) or use 'update' for a Git checkout.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        signed_required = _effective_signed_commit_policy(require_signed_commits)
+    except RuntimeError:
+        print("Updater signature policy is unreadable; update is blocked fail-closed.", file=sys.stderr)
+        return 2
+    try:
+        for destination in deduped:
+            _inspect_copy_destination(destination, allow_create=allow_create)
+    except RuntimeError as error:
+        print(f"Copy update preflight failed: {error}", file=sys.stderr)
+        return 2
+    token = _acquire_operation_lock("update")
+    if token is None:
+        print("Another guard maintenance operation is active; update skipped safely.", file=sys.stderr)
+        return 3
+    try:
+        with tempfile.TemporaryDirectory(prefix="blun-language-guard-copy-") as directory:
+            candidate = Path(directory) / "repo"
+            clone = _run(["git", "clone", "--depth", "1", REPO_URL, str(candidate)])
+            if clone.returncode:
+                print(clone.stderr, file=sys.stderr)
+                return 1
+            revision = _run(["git", "rev-parse", "HEAD"], candidate).stdout.strip()
+            if signed_required:
+                verified = _run(["git", "verify-commit", revision], candidate)
+                if verified.returncode:
+                    print(
+                        "Candidate update is not signed by a trusted Git identity; current installation is unchanged.",
+                        file=sys.stderr,
+                    )
+                    return 1
+            tests = _run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+                candidate,
+            )
+            if tests.returncode:
+                print(
+                    "Candidate update failed tests; current installation is unchanged.",
+                    file=sys.stderr,
+                )
+                return 1
+            version_file = candidate / "VERSION"
+            try:
+                expected_version = version_file.read_text(encoding="utf-8-sig").strip()
+            except OSError:
+                print(
+                    "Candidate update has no readable VERSION; current installation is unchanged.",
+                    file=sys.stderr,
+                )
+                return 1
+            source_skill = candidate / "translate-native"
+            if not (source_skill / "SKILL.md").is_file() or not (
+                source_skill / "scripts" / "blun_language_guard.py"
+            ).is_file():
+                print(
+                    "Candidate update has an incomplete skill directory; current installation is unchanged.",
+                    file=sys.stderr,
+                )
+                return 1
+            for destination in deduped:
+                try:
+                    _atomic_skill_copy(
+                        source_skill,
+                        version_file,
+                        destination,
+                        expected_version=expected_version,
+                        allow_create=allow_create,
+                    )
+                except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
+                    print(
+                        f"Copy update failed for {destination}: {error}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"Updated folder copy {destination} to version {expected_version} ({revision})")
+        return 0
     finally:
         _release_operation_lock(token)
 
@@ -4839,6 +5151,11 @@ def main() -> int:
     install_parser = sub.add_parser("install")
     install_parser.add_argument("--target", action="append", choices=tuple(TARGETS), dest="targets")
     install_parser.add_argument("--no-service-autostart", action="store_true")
+    install_parser.add_argument(
+        "--copy",
+        action="store_true",
+        help="Install verified folder copies instead of symbolic links (for Windows hosts without symlink privilege)",
+    )
     service_parser = sub.add_parser("service")
     service_parser.add_argument("action", choices=("install", "start", "stop", "status"))
     mcp_service_parser = sub.add_parser("mcp-service")
@@ -4848,6 +5165,27 @@ def main() -> int:
     sub.add_parser("doctor")
     update_parser = sub.add_parser("update")
     update_parser.add_argument("--require-signed-commits", action="store_true")
+    update_copy_parser = sub.add_parser("update-copy")
+    update_copy_parser.add_argument(
+        "--target",
+        action="append",
+        choices=tuple(COPY_TARGETS),
+        dest="copy_targets",
+        help="Known skill copy target to update",
+    )
+    update_copy_parser.add_argument(
+        "--destination",
+        action="append",
+        type=Path,
+        dest="destinations",
+        help="Explicit non-Git translate-native skill folder copy to update",
+    )
+    update_copy_parser.add_argument(
+        "--allow-create",
+        action="store_true",
+        help="Create the destination skill folder copy if it does not exist yet",
+    )
+    update_copy_parser.add_argument("--require-signed-commits", action="store_true")
     rollback_parser = sub.add_parser("rollback")
     rollback_parser.add_argument("--require-signed-commits", action="store_true")
     auto = sub.add_parser("auto-update")
@@ -4857,7 +5195,11 @@ def main() -> int:
     auto.add_argument("--no-scheduler", action="store_true", help="Write policy only; do not install an OS scheduler")
     args = parser.parse_args()
     if args.command == "install":
-        return install(args.targets or list(TARGETS), autostart_service=not args.no_service_autostart)
+        return install(
+            args.targets or list(TARGETS),
+            autostart_service=not args.no_service_autostart,
+            copy_mode=args.copy,
+        )
     if args.command == "service":
         return guard_service(args.action)
     if args.command == "mcp-service":
@@ -4868,6 +5210,13 @@ def main() -> int:
         return doctor()
     if args.command == "update":
         return update(args.require_signed_commits)
+    if args.command == "update-copy":
+        return update_copy(
+            args.destinations,
+            targets=args.copy_targets,
+            allow_create=args.allow_create,
+            require_signed_commits=args.require_signed_commits,
+        )
     if args.command == "rollback":
         return rollback(args.require_signed_commits)
     return auto_update(args.action, args.interval_hours, args.require_signed_commits, not args.no_scheduler)

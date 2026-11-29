@@ -6,15 +6,13 @@ import importlib.util
 import io
 import json
 import sys
+import os
 import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import (
-    test_website_localization_cms_source_delivery_submission_dispatch_http
-    as http_support,
-)
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery_submission_dispatch_http as http_support
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +121,7 @@ def replace_json(result, transform):
     return CLIENT.HTTPResult(result.status, headers, body)
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery HMAC runtime requires canonical POSIX filesystem paths and permissions")
 class SubmissionDispatchClientTests(unittest.TestCase):
     def setUp(self):
         self.support = http_support.SubmissionDispatchHTTPTests(methodName="runTest")

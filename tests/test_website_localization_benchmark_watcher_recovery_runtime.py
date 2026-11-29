@@ -123,6 +123,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             maximum_wait_seconds=0.1, max_attempts=8, **kwargs,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_invalid_configuration_does_not_create_database(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "recovery.sqlite3"
@@ -142,6 +143,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 )
             self.assertFalse(path.exists())
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_private_file_and_hosted_worker_complete_exact_operation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "recovery.sqlite3"
@@ -165,6 +167,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             self.assertNotIn("operator-remediation-1", repr(readiness))
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_restart_preserves_generation_and_operation_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "recovery.sqlite3"
@@ -184,6 +187,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             self.assertEqual(second_client.calls, ["status", "rearm"])
             second.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_existing_foreign_or_differently_bound_store_is_not_mutated(self):
         with tempfile.TemporaryDirectory() as directory:
             foreign = Path(directory) / "foreign.sqlite3"
@@ -225,6 +229,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.worker_state, "unmanaged")
         runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_permission_drift_blocks_before_durable_access(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "recovery.sqlite3"
@@ -239,6 +244,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             path.chmod(0o600)
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_linked_database_is_rejected_without_mutating_target(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "target.sqlite3"
@@ -262,6 +268,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 self.open(symlink)
             self.assertEqual(target.read_bytes(), b"protected")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable recovery runtime requires canonical POSIX paths and permissions")
     def test_inode_replacement_blocks_before_durable_access(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "recovery.sqlite3"

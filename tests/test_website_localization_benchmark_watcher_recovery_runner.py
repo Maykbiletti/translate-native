@@ -232,13 +232,16 @@ class RecoveryRunnerTests(unittest.TestCase):
             replacement = self.runner(
                 replacement_client, sqlite3.connect(path),
             )
-            waiting = replacement.run_once("replacement", now=109)
-            recovered = replacement.run_once("replacement", now=110)
+            try:
+                waiting = replacement.run_once("replacement", now=109)
+                recovered = replacement.run_once("replacement", now=110)
 
-            self.assertFalse(waiting.attempted)
-            self.assertEqual(recovered.phase, "status")
-            self.assertEqual(replacement_client.calls, [("openapi",)])
-            self.assertEqual(replacement.status(now=110).attempts, 2)
+                self.assertFalse(waiting.attempted)
+                self.assertEqual(recovered.phase, "status")
+                self.assertEqual(replacement_client.calls, [("openapi",)])
+                self.assertEqual(replacement.status(now=110).attempts, 2)
+            finally:
+                replacement.connection.close()
 
     def test_active_lease_prevents_parallel_network_access(self):
         client = None
@@ -341,11 +344,15 @@ class RecoveryRunnerTests(unittest.TestCase):
             original.connection.close()
             changed = Client()
             changed.origin = "https://other-control.example"
-            with self.assertRaisesRegex(
-                RUNNER.BenchmarkWatcherRecoveryRunnerBlocked,
-                "benchmark_watcher.recovery_runner.state_invalid",
-            ):
-                self.runner(changed, sqlite3.connect(path))
+            changed_connection = sqlite3.connect(path)
+            try:
+                with self.assertRaisesRegex(
+                    RUNNER.BenchmarkWatcherRecoveryRunnerBlocked,
+                    "benchmark_watcher.recovery_runner.state_invalid",
+                ):
+                    self.runner(changed, changed_connection)
+            finally:
+                changed_connection.close()
 
     def test_run_forever_advances_all_phases_and_stops_at_success(self):
         client = Client()
