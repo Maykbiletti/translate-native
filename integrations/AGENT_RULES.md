@@ -1,4 +1,4 @@
-# Current conversation policy (6.198.0)
+# Current conversation policy (6.199.0)
 
 Ordinary conversations require no second model call, release_response, receipt or envelope. Keep native spelling and diacritics. The legacy BLUN_LANGUAGE_GUARD_MANDATORY=1 setting alone has no effect on response review. Only explicitly requested optional review uses BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1 or King languageGuardResponseReview: true. The protected response rules below apply exclusively to that optional mode.
 
