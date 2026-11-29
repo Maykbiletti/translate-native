@@ -914,7 +914,17 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _configure_utf8_stdio() -> None:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="strict")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
 def serve() -> int:
+    _configure_utf8_stdio()
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -932,6 +942,7 @@ def serve() -> int:
 
 
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="BLUN Language Guard")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("serve", help="Run the MCP server over stdio")

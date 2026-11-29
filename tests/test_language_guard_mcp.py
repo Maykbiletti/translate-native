@@ -259,6 +259,29 @@ class LanguageGuardMCPTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("release_translation", result.stdout)
 
+    def test_mcp_accepts_utf8_bom_and_unicode_output_under_forced_cp1252_environment(self) -> None:
+        forced_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() != "PYTHONUTF8"
+        }
+        forced_env["PYTHONIOENCODING"] = "cp1252"
+        request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+        result = subprocess.run(
+            [sys.executable, str(SERVER), "serve"],
+            input=("\ufeff" + request).encode("utf-8"),
+            env=forced_env,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+        stdout = result.stdout.decode("utf-8", errors="strict")
+        payload = json.loads(stdout.splitlines()[0])
+        self.assertIn("result", payload)
+        self.assertIn("release_translation", stdout)
+        self.assertIn("¿", stdout)
+
     def test_mcp_server_info_version_matches_root_version_file(self) -> None:
         expected = (ROOT / "VERSION").read_text(encoding="utf-8-sig").strip()
         self.assertEqual(MODULE.VERSION, expected)

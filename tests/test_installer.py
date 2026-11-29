@@ -3109,6 +3109,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(key.read_bytes(), b"b" * 32)
             self.assertEqual((root / "guard-old" / "signing.key").read_bytes(), b"a" * 32)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_install_delivery_boundary_creates_command_policy_and_key(self) -> None:
         originals = (
             INSTALLER.DELIVERY_COMMAND,
@@ -3420,6 +3421,7 @@ class InstallerTests(unittest.TestCase):
             finally:
                 INSTALLER.DELIVERY_POLICY = original_policy_path
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_guard_runtime_installs_command_and_owner_only_token(self) -> None:
         originals = (
             INSTALLER.SERVICE_COMMAND,
@@ -3657,6 +3659,7 @@ class InstallerTests(unittest.TestCase):
                 "a" * 64 + "\n",
             )
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_mcp_http_runtime_installs_commands_and_owner_only_token(self) -> None:
         originals = (
             INSTALLER.MCP_HTTP_COMMAND,
@@ -5422,6 +5425,30 @@ class InstallerTests(unittest.TestCase):
         result = INSTALLER._run([sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "''")
+
+    def test_run_forces_utf8_env_for_unittest_subprocesses(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_utf8_env.py").write_text(
+                "import os, sys, unittest\n"
+                "class Utf8EnvCheck(unittest.TestCase):\n"
+                "    def test_env(self):\n"
+                "        self.assertEqual(os.environ.get('PYTHONUTF8'), '1')\n"
+                "        self.assertEqual(os.environ.get('PYTHONIOENCODING'), 'utf-8')\n"
+                "        self.assertEqual(sys.stdout.encoding.lower(), 'utf-8')\n",
+                encoding="utf-8",
+            )
+            forced_cp1252 = os.environ.copy()
+            forced_cp1252.pop("PYTHONUTF8", None)
+            forced_cp1252["PYTHONIOENCODING"] = "cp1252"
+            with mock.patch.dict(os.environ, forced_cp1252, clear=True):
+                result = INSTALLER._run(
+                    [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+                    root,
+                )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
