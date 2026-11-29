@@ -11,7 +11,7 @@
 **The single unified language, orthography, register & release-gate engine for AI agents — built to translate any human language like a native writer, from all 24 EU languages to Japanese Business Keigo and Classical Edo Politeness.**
 
 <p>
-  <img alt="Version 6.199.0" src="https://img.shields.io/badge/version-6.199.0-111827?style=flat-square">
+  <img alt="Version 6.200.0" src="https://img.shields.io/badge/version-6.200.0-111827?style=flat-square">
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-7C3AED?style=flat-square">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square">
   <img alt="Zero Dependencies" src="https://img.shields.io/badge/dependencies-zero-16A34A?style=flat-square">
@@ -70,7 +70,7 @@ python3 installer/blun_language_guard.py update
 
 - **Skill invocation:** copy or symlink `translate-native/` into your agent's skill directory (`$translate-native`), or load [`translate-native/SKILL.md`](translate-native/SKILL.md).
 - **Persistent agent rules:** copy [`integrations/AGENT_RULES.md`](integrations/AGENT_RULES.md) into `AGENTS.md`, `CLAUDE.md`, or your host CLI's global instructions so every published translation, UI catalog update, and requested same-language rewrite runs through the gate.
-- **Claude Code persistent HTTP MCP:** for Claude Code, use the persistent runtime shown in Version 6.3 together with the current Version 6.199.0 plugin (`python3 installer/blun_language_guard.py mcp-service status` / `claude mcp get blun-language-guard`).
+- **Claude Code persistent HTTP MCP:** for Claude Code, use the persistent runtime shown in Version 6.3 together with the current Version 6.200.0 plugin (`python3 installer/blun_language_guard.py mcp-service status` / `claude mcp get blun-language-guard`).
 - **Other MCP clients (`stdio` fallback):**
   ```bash
   python3 translate-native/scripts/blun_language_guard.py serve
@@ -174,6 +174,12 @@ For uncertain, minority, historical, or low-resource varieties, the rule is **ho
 ---
 
 ## Latest Release
+
+### Version 6.200.0: Windows UTF-8 stdio/unittest hardening & non-admin symlink-skip
+
+- **Windows UTF-8 execution without shell env vars (#34):** `installer/blun_language_guard.py` injects `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` for `unittest` runs and MCP probes; `check_diacritics.py` and `blun_language_guard.py` reconfigure `stdin`/`stdout`/`stderr` to UTF-8 on startup so `update-copy` and `serve` work cleanly under Windows `cp1252`.
+- **Non-admin Windows symlink test skips:** guarded the remaining symlink-requiring tests in `tests/test_installer.py` behind `@unittest.skipUnless(_CAN_CREATE_SYMLINKS, ...)`.
+- **Release bump for updater & Claude plugin cache synchronization:** advances `VERSION` and `.claude-plugin/plugin.json` from `6.199.0` to `6.200.0` so Claude plugin caches and folder-copy updates detect and verify the new release cleanly.
 
 ### Version 6.199.0: unified single-repo language guard, EU-24 expansion, JSON catalog linter & global register mastery
 
