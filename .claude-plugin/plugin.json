@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "translate-native",
   "displayName": "BLUN Translate Native",
-  "version": "6.199.0",
+  "version": "6.200.0",
   "description": "Native spelling guidance and mandatory release gates for published translations and requested revisions.",
   "author": {
     "name": "BLUN"

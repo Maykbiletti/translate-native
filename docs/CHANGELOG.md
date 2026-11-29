@@ -1,7 +1,7 @@
 # Translate Native — Release Archive
 
 Complete technical changelog for Versions `5.x` through `6.198.0`.
-For the current release (`6.199.0`) and quickstart guide, see [`README.md`](../README.md).
+For the current release (`6.200.0`) and quickstart guide, see [`README.md`](../README.md).
 
 ### Version 6.198.0: conversation scope and complete plugin update
 
