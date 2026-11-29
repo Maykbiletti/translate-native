@@ -31,7 +31,7 @@ class NodeAdapterTests(unittest.TestCase):
         result = subprocess.run(
             ["node", str(ROOT / "tests" / "node_language_guard_test.js")],
             cwd=ROOT,
-            text=True,
+            text=True, encoding="utf-8",
             capture_output=True,
             check=False,
             timeout=20,
@@ -122,7 +122,7 @@ adapter.guardedTelegramSend({
                     ],
                     cwd=ROOT,
                     input=json.dumps(request, ensure_ascii=False),
-                    text=True,
+                    text=True, encoding="utf-8",
                     capture_output=True,
                     check=False,
                     timeout=20,
@@ -163,7 +163,7 @@ adapter.guardedTelegramSend({
         result = subprocess.run(
             ["node", str(ROOT / "tests" / "blun_code_language_guard_test.js")],
             cwd=ROOT,
-            text=True,
+            text=True, encoding="utf-8",
             capture_output=True,
             check=False,
             timeout=20,

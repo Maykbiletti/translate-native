@@ -979,6 +979,13 @@ def open_subagent_facility_runtime(path: Path, *, initialize_ledger: bool = Fals
 class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
     daemon_threads = False
 
+    def server_bind(self):
+        super().server_bind()
+        host = self.server_address[0]
+        if host in {"127.0.0.1", "localhost", "::1"}:
+            self.server_name = host
+            self.setup_environ()
+
 
 def _loopback(value: str) -> bool:
     import socket

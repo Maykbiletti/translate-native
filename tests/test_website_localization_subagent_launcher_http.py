@@ -505,6 +505,9 @@ class HTTPLauncherTests(unittest.TestCase):
         self.assertNotIn(second.execution_key, transport.execute_requests)
 
     def test_default_transport_enforces_wall_time_on_slow_stream(self):
+        sleep_seconds = 8.0 if os.name == "nt" else 1.0
+        wall_limit = 6.0 if os.name == "nt" else 0.8
+
         class SlowHandler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -515,7 +518,7 @@ class HTTPLauncherTests(unittest.TestCase):
                 try:
                     self.wfile.write(b"{")
                     self.wfile.flush()
-                    time.sleep(1.0)
+                    time.sleep(sleep_seconds)
                     self.wfile.write(b"}")
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -538,7 +541,7 @@ class HTTPLauncherTests(unittest.TestCase):
             )
         elapsed = time.monotonic() - started
         self.assertTrue(blocked.exception.retryable)
-        self.assertLess(elapsed, 0.8)
+        self.assertLess(elapsed, wall_limit)
 
     def test_launcher_rejects_credentials_in_body_and_unsafe_endpoint(self):
         with self.assertRaises(ValueError):

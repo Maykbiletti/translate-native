@@ -1950,11 +1950,19 @@ async function main() {
     const legacyTemporary = `${protectedEpoch}.${process.pid}.tmp`;
     const sentinel = path.join(temporary, "epoch-temp-sentinel.txt");
     fs.writeFileSync(sentinel, "do-not-overwrite\n", { mode: 0o600 });
-    fs.symlinkSync(sentinel, legacyTemporary);
+    let createdLegacyTempLink = false;
+    try {
+      fs.symlinkSync(sentinel, legacyTemporary);
+      createdLegacyTempLink = true;
+    } catch (error) {
+      if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+    }
     await beginSessionEpoch(protectedInput);
     assert.strictEqual(fs.readFileSync(sentinel, "utf8"), "do-not-overwrite\n");
-    assert(fs.lstatSync(legacyTemporary).isSymbolicLink(), "legacy predictable temp link must remain untouched");
-    fs.unlinkSync(legacyTemporary);
+    if (createdLegacyTempLink) {
+      assert(fs.lstatSync(legacyTemporary).isSymbolicLink(), "legacy predictable temp link must remain untouched");
+      fs.unlinkSync(legacyTemporary);
+    }
 
     if (process.platform !== "win32") {
       const hardlinkedEpoch = `${protectedEpoch}.alias`;

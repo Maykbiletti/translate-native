@@ -15,8 +15,25 @@ from pathlib import Path
 from typing import Any
 
 
+def _load_version() -> str:
+    here = Path(__file__).resolve()
+    candidates = [here.parent / "VERSION"]
+    if len(here.parents) > 1:
+        candidates.insert(0, here.parents[1] / "VERSION")
+    if len(here.parents) > 2:
+        candidates.insert(0, here.parents[2] / "VERSION")
+    for candidate in candidates:
+        try:
+            value = candidate.read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return "0.0.0-unversioned"
+
+
 DIACRITICS_PATH = Path(__file__).with_name("check_diacritics.py")
-VERSION = "6.21.0"
+VERSION = _load_version()
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOL_VERSIONS = {"2025-03-26", PROTOCOL_VERSION}
 EXACT_LANGUAGE_TAG = re.compile(r"^(?:[A-Za-z]{2,8}|x)(?:-[A-Za-z0-9]{1,8})*$")

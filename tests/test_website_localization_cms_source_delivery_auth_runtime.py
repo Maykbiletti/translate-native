@@ -16,10 +16,8 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import test_website_localization_cms_source_delivery as delivery_support
-
-
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery as delivery_support
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -41,6 +39,23 @@ RUNTIME = load(
 AUTH = RUNTIME._AUTH
 CLIENT = AUTH._CLIENT
 HTTP = AUTH._HTTP
+
+
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
 
 
 class Nonces:
@@ -209,6 +224,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         )
         return client, transport
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_hosted_composition_is_private_ready_and_end_to_end(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -227,6 +243,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.outbox.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.replay.stat().st_mode), 0o600)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_restart_preserves_replay_rejection(self):
         first = self.open()
         client, transport = self.http_client(first)
@@ -246,6 +263,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             resumed.authentication_health()["consumed_nonces"], 1,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_live_rotation_overlaps_then_retires_one_generation(self):
         runtime = self.open()
         first_client, _first_transport = self.http_client(runtime)
@@ -272,6 +290,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             runtime.authentication_health()["consumed_nonces"], 4,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_failed_rotation_preserves_the_last_valid_generation(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -294,6 +313,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             self.sidecar_digest,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_rotation_keeps_consumed_nonces_across_remove_and_readd(self):
         runtime = self.open()
         client, transport = self.http_client(runtime)
@@ -314,6 +334,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             runtime.authentication_health()["consumed_nonces"], 1,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_rotation_waits_for_an_inflight_authentication(self):
         runtime = self.open()
         first_client, _first_transport = self.http_client(runtime)
@@ -353,6 +374,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             self.sidecar_digest,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_rotation_obeys_storage_process_and_lifecycle_guards(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -387,6 +409,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             "source_delivery_hmac_runtime.closed",
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_client_and_server_rotate_without_restarting_the_worker(self):
         runtime = self.open()
         rotating = self.rotating_signer()
@@ -413,6 +436,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         )
         self.assertIs(runtime.delivery._worker_thread, worker)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_failed_client_rotation_keeps_the_last_valid_signer(self):
         runtime = self.open()
         rotating = self.rotating_signer()
@@ -439,6 +463,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             self.sidecar_digest,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_client_rotation_waits_for_inflight_proof_generation(self):
         runtime = self.open()
         second_credential = self.make_credential("2")
@@ -503,6 +528,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             "source_delivery_hmac.signer_foreign_process",
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_composed_client_covers_all_operations_and_live_rotation(self):
         runtime = self.open()
         client, transport = self.rotating_client(runtime)
@@ -541,6 +567,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         self.assertIs(runtime.delivery._worker_thread, worker)
         self.assertGreaterEqual(len(transport.calls), 12)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_composed_client_rejects_invalid_configuration_without_network(self):
         runtime = self.open()
         transport = WSGITransport(runtime.http)
@@ -556,6 +583,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(transport.calls, [])
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_composed_client_is_process_bound_and_keeps_valid_credential(self):
         runtime = self.open()
         client, transport = self.rotating_client(runtime)
@@ -589,6 +617,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(len(transport.calls), calls)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_invalid_configuration_creates_neither_database(self):
         cases = (
             {"origin": "http://delivery.example"},
@@ -622,6 +651,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         )
         self.assertFalse(self.outbox.exists())
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_permission_drift_blocks_authentication_before_runtime_access(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -645,6 +675,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         ).fetchone()[0]
         self.assertEqual(count, 0)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_database_replacement_blocks_before_nonce_or_outbox_write(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -664,6 +695,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         self.assertEqual(count, 0)
         os.replace(replacement, self.replay)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_links_and_unsafe_existing_files_are_rejected(self):
         target = Path(self.directory.name) / "target.sqlite3"
         target.touch(mode=0o600)
@@ -692,6 +724,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             )
         self.assertFalse(self.outbox.exists())
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_storage_alias_is_rejected_before_worker_start(self):
         original_start = (
             RUNTIME._DELIVERY_RUNTIME.DurableCMSSourceDeliveryRuntime.start_worker
@@ -722,6 +755,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             connection = sqlite3.connect(path)
             connection.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_foreign_process_and_closed_runtime_fail_as_retryable_http(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -739,6 +773,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         self.assertTrue(closed.exception.retryable)
         self.assertEqual(runtime.state, "closed")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_corrupt_replay_ledger_blocks_restart_without_outbox_mutation(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -766,6 +801,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         connection.close()
         self.assertEqual(count, 0)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_parallel_authenticated_replays_converge_on_one_outbox_item(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)
@@ -785,6 +821,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             runtime.authentication_health()["consumed_nonces"], 32,
         )
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_two_connections_atomically_consume_one_exact_nonce(self):
         options = {
             "origin": "https://delivery.example",
@@ -831,6 +868,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
             first.close()
             second.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_shutdown_timeout_keeps_authentication_open_until_worker_stops(self):
         blocking = BlockingClient()
         runtime = self.open(
@@ -861,6 +899,7 @@ class SourceDeliveryHMACRuntimeTests(unittest.TestCase):
         runtime.close(worker_timeout_seconds=1)
         self.assertEqual(runtime.state, "closed")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS HMAC auth runtime requires canonical POSIX paths and permissions")
     def test_health_and_representations_are_content_and_secret_free(self):
         runtime = self.open()
         client, _transport = self.http_client(runtime)

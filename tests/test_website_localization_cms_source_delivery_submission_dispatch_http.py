@@ -10,15 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import (
-    test_website_localization_cms_source_delivery_submission_client
-    as client_support,
-)
-from tests import (
-    test_website_localization_cms_source_delivery_submission_dispatch_runtime
-    as runtime_support,
-)
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery_submission_client as client_support
+import test_website_localization_cms_source_delivery_submission_dispatch_runtime as runtime_support
 
 
 HTTP = runtime_support.RUNTIME._HTTP
@@ -50,6 +44,7 @@ class Authenticator:
         return principal
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery HMAC runtime requires canonical POSIX filesystem paths and permissions")
 class SubmissionDispatchHTTPTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0

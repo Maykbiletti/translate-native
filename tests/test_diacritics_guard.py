@@ -19,7 +19,7 @@ def run_checker(text: str, language: str) -> subprocess.CompletedProcess[str]:
             [sys.executable, str(CHECKER), "--language", language, str(path)],
             capture_output=True,
             check=False,
-            text=True,
+            text=True, encoding="utf-8",
         )
 
 

@@ -281,12 +281,17 @@ class URLTransport:
             "schema": WORKER_SCHEMA, "url": url, "headers": dict(headers),
             "body": base64.b64encode(body).decode("ascii"), "timeout": timeout,
         }
+        worker_env: dict[str, str] = {}
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "SystemDrive", "ProgramData", "WINDIR"):
+                if key in os.environ:
+                    worker_env[key] = os.environ[key]
         try:
             completed = subprocess.run(
                 [sys.executable, "-I", "-S", "-c", _TRANSPORT_WORKER_CODE],
                 input=_raw(worker_request, maximum=MAX_WORKER_BYTES),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=max(0.001, float(timeout)), check=False, env={},
+                timeout=max(0.001, float(timeout)), check=False, env=worker_env,
                 start_new_session=os.name != "nt",
             )
         except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
@@ -795,39 +800,66 @@ def _protected_token(path_value: Any, expected_sha256: str) -> str:
     path, parent = Path(path_value), Path(path_value).parent
     directory = None
     try:
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) \
-            | getattr(os, "O_NOFOLLOW", 0)
-        directory = os.open(parent, flags)
-        parent_before = os.fstat(directory)
-        if (not stat.S_ISDIR(parent_before.st_mode)
-                or (os.name != "nt" and stat.S_IMODE(parent_before.st_mode) & 0o077)
-                or (hasattr(os, "getuid") and parent_before.st_uid != os.getuid())):
-            raise ValueError("facility token directory is unsafe")
-        details = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-        if (not stat.S_ISREG(details.st_mode) or stat.S_ISLNK(details.st_mode)
-                or details.st_nlink != 1 or details.st_size > MAX_SECRET_BYTES
-                or (os.name != "nt" and stat.S_IMODE(details.st_mode) & 0o077)
-                or (hasattr(os, "getuid") and details.st_uid != os.getuid())):
-            raise ValueError("facility token file is unsafe")
-        descriptor = os.open(
-            path.name,
-            os.O_RDONLY | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_NOFOLLOW", 0),
-            dir_fd=directory,
-        )
-        try:
-            opened = os.fstat(descriptor)
-            if ((opened.st_dev, opened.st_ino, opened.st_nlink, opened.st_size,
-                 opened.st_ctime_ns, opened.st_mtime_ns)
-                    != (details.st_dev, details.st_ino, details.st_nlink,
-                        details.st_size, details.st_ctime_ns, details.st_mtime_ns)):
-                raise ValueError("facility token changed while opening")
-            raw = os.read(descriptor, MAX_SECRET_BYTES + 1)
-            if len(raw) != opened.st_size:
-                raise ValueError("facility token changed while reading")
-        finally:
-            os.close(descriptor)
-        parent_after = os.fstat(directory)
+        if os.name == "nt":
+            parent_before = parent.lstat()
+            if not stat.S_ISDIR(parent_before.st_mode) or stat.S_ISLNK(parent_before.st_mode):
+                raise ValueError("facility token directory is unsafe")
+            details = path.lstat()
+            if (not stat.S_ISREG(details.st_mode) or stat.S_ISLNK(details.st_mode)
+                    or details.st_nlink != 1 or details.st_size > MAX_SECRET_BYTES):
+                raise ValueError("facility token file is unsafe")
+            descriptor = os.open(
+                path,
+                os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
+            try:
+                opened = os.fstat(descriptor)
+                if ((opened.st_dev, opened.st_ino, opened.st_nlink, opened.st_size,
+                     opened.st_ctime_ns, opened.st_mtime_ns)
+                        != (details.st_dev, details.st_ino, details.st_nlink,
+                            details.st_size, details.st_ctime_ns, details.st_mtime_ns)):
+                    raise ValueError("facility token changed while opening")
+                raw = os.read(descriptor, MAX_SECRET_BYTES + 1)
+                if len(raw) != opened.st_size:
+                    raise ValueError("facility token changed while reading")
+            finally:
+                os.close(descriptor)
+            parent_after = parent.lstat()
+        else:
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) \
+                | getattr(os, "O_NOFOLLOW", 0)
+            directory = os.open(parent, flags)
+            parent_before = os.fstat(directory)
+            if (not stat.S_ISDIR(parent_before.st_mode)
+                    or stat.S_IMODE(parent_before.st_mode) & 0o077
+                    or (hasattr(os, "getuid") and parent_before.st_uid != os.getuid())):
+                raise ValueError("facility token directory is unsafe")
+            details = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            if (not stat.S_ISREG(details.st_mode) or stat.S_ISLNK(details.st_mode)
+                    or details.st_nlink != 1 or details.st_size > MAX_SECRET_BYTES
+                    or stat.S_IMODE(details.st_mode) & 0o077
+                    or (hasattr(os, "getuid") and details.st_uid != os.getuid())):
+                raise ValueError("facility token file is unsafe")
+            descriptor = os.open(
+                path.name,
+                os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=directory,
+            )
+            try:
+                opened = os.fstat(descriptor)
+                if ((opened.st_dev, opened.st_ino, opened.st_nlink, opened.st_size,
+                     opened.st_ctime_ns, opened.st_mtime_ns)
+                        != (details.st_dev, details.st_ino, details.st_nlink,
+                            details.st_size, details.st_ctime_ns, details.st_mtime_ns)):
+                    raise ValueError("facility token changed while opening")
+                raw = os.read(descriptor, MAX_SECRET_BYTES + 1)
+                if len(raw) != opened.st_size:
+                    raise ValueError("facility token changed while reading")
+            finally:
+                os.close(descriptor)
+            parent_after = os.fstat(directory)
         if ((parent_before.st_dev, parent_before.st_ino, parent_before.st_mode,
              parent_before.st_uid, parent_before.st_gid)
                 != (parent_after.st_dev, parent_after.st_ino,

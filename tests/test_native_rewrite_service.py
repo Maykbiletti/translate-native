@@ -927,17 +927,17 @@ class RewriteServiceTests(unittest.TestCase):
                     tampered = subprocess.run(
                         [sys.executable, str(hook)],
                         input=json.dumps(tampered_request, ensure_ascii=False),
-                        text=True, capture_output=True, check=False, env=environment,
+                        text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                     )
                     accepted = subprocess.run(
                         [sys.executable, str(hook)],
                         input=json.dumps(request, ensure_ascii=False),
-                        text=True, capture_output=True, check=False, env=environment,
+                        text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                     )
                     replay = subprocess.run(
                         [sys.executable, str(hook)],
                         input=json.dumps(request, ensure_ascii=False),
-                        text=True, capture_output=True, check=False, env=environment,
+                        text=True, encoding="utf-8", capture_output=True, check=False, env=environment,
                     )
                 finally:
                     server.shutdown()

@@ -13,9 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from tests import test_website_localization_cms_client as cms_support
-
-
+import test_website_localization_cms_client as cms_support
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -33,6 +31,23 @@ RUNTIME = load(
     ROOT / "integrations" / "website_localization_cms_source_runtime.py",
 )
 SERVICE = RUNTIME._SERVICE
+
+
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
 
 
 class ScriptedClient:
@@ -178,6 +193,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
         )
         return client, transport, current
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_capability_preflight_verifies_both_pins_before_persistence(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -201,6 +217,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_capability_preflight_failure_creates_no_database(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -275,6 +292,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             )
             self.assertFalse(any(path.exists() for path in paths))
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_authenticated_runtime_requires_preflight_before_persistence(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -291,6 +309,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             self.assertFalse(any(path.exists() for path in paths))
             self.assertEqual(self.client.calls, [])
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_verified_client_binding_change_blocks_before_persistence(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -316,6 +335,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_pinned_restart_preserves_exact_database_roles_and_pending_work(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -365,6 +385,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 second.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_pinned_restart_rejects_other_binding_and_swapped_roles(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -456,6 +477,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
                     connection.close()
             self.assertEqual(after, before)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_pinned_startup_adopts_only_empty_unbound_databases(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -507,6 +529,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 connection.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_runtime_blocks_tampered_durable_binding_before_queue_access(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -536,6 +559,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_runtime_persists_complete_lifecycle_across_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -562,6 +586,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 second.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_runtime_persists_and_delivers_optional_terminal_notification(self):
         with tempfile.TemporaryDirectory() as directory:
             notifications = []
@@ -605,6 +630,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_files_are_created_owner_only_and_repr_is_content_free(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -628,6 +654,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_invalid_configuration_creates_no_database(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -653,6 +680,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             )
             self.assertFalse(any(path.exists() for path in paths))
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_reused_path_blocks_before_database_creation(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -667,6 +695,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             )
             self.assertFalse(any(path.exists() for path in paths))
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_unsafe_filesystem_boundaries_block_before_sqlite_open(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -707,6 +736,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
                     self.assertFalse(other_a.exists())
                     self.assertFalse(other_b.exists())
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_permission_change_blocks_before_network_access(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -727,6 +757,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_path_replacement_blocks_before_network_access(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -748,6 +779,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_private_service_exception_is_reduced_to_stable_code(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -768,6 +800,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_runtime_is_process_bound_before_lock_and_store_access(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -786,6 +819,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_threaded_ticks_are_serialized_without_duplicate_dispatch(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -808,6 +842,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_two_process_style_runtimes_share_durable_leases(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -830,6 +865,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
                 first.close()
                 second.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_close_is_idempotent_and_prevents_further_work(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -851,6 +887,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             time.sleep(0.005)
         raise AssertionError("condition was not reached")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_managed_worker_dispatches_and_stops_interruptibly(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -883,6 +920,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_managed_worker_failure_is_visible_and_content_free(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -914,6 +952,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_hosted_factory_starts_before_return_and_close_joins(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = self.paths(directory)
@@ -937,6 +976,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.state, "closed")
             self.assertEqual(runtime.worker_state, "closed")
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_invalid_worker_configuration_does_not_launch_thread(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = self.open(self.paths(directory))
@@ -953,6 +993,7 @@ class DurableCMSSourceRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS source runtime requires canonical POSIX paths and permissions")
     def test_worker_stop_timeout_is_bounded_during_provider_call(self):
         with tempfile.TemporaryDirectory() as directory:
             entered = threading.Event()

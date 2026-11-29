@@ -7,16 +7,14 @@ import json
 import sqlite3
 import sys
 import tempfile
+import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import (
-    test_website_localization_cms_source_delivery_submission_client
-    as client_support,
-)
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery_submission_client as client_support
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +72,7 @@ class ScriptedClient:
         return self._call("removal", payload, **budgets)
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery HMAC runtime requires canonical POSIX filesystem paths and permissions")
 class DurableSourceDeliverySubmissionDispatcherTests(unittest.TestCase):
     def setUp(self):
         self.support = client_support.SourceDeliverySubmissionClientTests(

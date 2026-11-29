@@ -827,6 +827,7 @@ class GuardServiceTests(unittest.TestCase):
         self.assertFalse(health["self_test"]["audit_paths"])
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged\n")
 
+    @unittest.skipIf(os.name == "nt", "Windows prevents renaming an open file while it is held by a writer")
     def test_audit_path_exchange_blocks_after_append(self) -> None:
         replacement = Path(self.temporary.name) / "replacement.jsonl"
         old_path = Path(self.temporary.name) / "old-audit.jsonl"

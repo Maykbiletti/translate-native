@@ -85,6 +85,6 @@ assert.deepEqual(guard.decorateMessages([{role:'user',content:'Hallo'}], context
     def test_cli_delivers_plain_chat_without_receipt_or_guard(self):
         result = subprocess.run([sys.executable, "integrations/enforced_delivery.py",
             "--task-kind", "response", "--language", "de-DE"], cwd=ROOT,
-            input="  Haendler sind online.\r\n", env=self.environment(), capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "  Haendler sind online.\n")
+            input=b"  Haendler sind online.\r\n", env=self.environment(), capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+        self.assertEqual(result.stdout.decode("utf-8"), "  Haendler sind online.\r\n")

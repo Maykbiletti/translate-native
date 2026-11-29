@@ -1,6 +1,7 @@
 """Synthetic adapter fixtures, not native quality or authorship evidence."""
 import importlib.util
 import json
+import contextlib
 import sqlite3
 import tempfile
 import threading
@@ -295,7 +296,7 @@ class RewriteTests(unittest.TestCase):
         binding = RW._hash({"source_sha256": RW._text_hash("Original."),
                             "profile_policy": clean._policy_hash,
                             "content_type": "prose", "request_id": "crashed"})
-        with sqlite3.connect(self.path) as connection:
+        with contextlib.closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute("INSERT INTO native_rewrites VALUES (?,?,?,NULL,NULL)",
                                ("crashed", binding, "creating"))
         with self.assertRaisesRegex(RW.NativeRewriteBlocked, "creation_outcome_unknown"):

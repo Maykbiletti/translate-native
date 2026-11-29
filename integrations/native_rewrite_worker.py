@@ -7,6 +7,7 @@ phases idempotently. Provider adapters must enforce the supplied call budgets.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -1560,7 +1561,7 @@ class NativeRewriteWorker:
         path = Path(ledger_path)
         if path.is_symlink() or not path.parent.is_dir():
             raise NativeRewriteBlocked("ledger_invalid")
-        if path.exists() and (not path.is_file() or path.stat().st_mode & 0o077):
+        if path.exists() and (not path.is_file() or (os.name != "nt" and path.stat().st_mode & 0o077)):
             raise NativeRewriteBlocked("ledger_permissions")
         if not path.exists():
             try:
@@ -1583,13 +1584,18 @@ class NativeRewriteWorker:
                 creation TEXT, completion_evidence TEXT, error TEXT,
                 PRIMARY KEY(binding,attempt,segment_index))""")
 
+    @contextlib.contextmanager
     def _connect(self):
         if (self._ledger_path.is_symlink() or not self._ledger_path.is_file()
-                or self._ledger_path.stat().st_mode & 0o077):
+                or (os.name != "nt" and self._ledger_path.stat().st_mode & 0o077)):
             raise NativeRewriteBlocked("ledger_permissions")
         connection = sqlite3.connect(self._ledger_path, timeout=5)
-        connection.execute("PRAGMA synchronous=FULL")
-        return connection
+        try:
+            connection.execute("PRAGMA synchronous=FULL")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _adapter(self, creator):
         return SUBAGENTS.HostSubagentProvider(

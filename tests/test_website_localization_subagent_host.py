@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import json
+import contextlib
 import sqlite3
 import tempfile
 import threading
@@ -531,7 +532,7 @@ class HostEndpointTests(unittest.TestCase):
             self.client(app).run_isolated(task, control=control)
         self.assertFalse(blocked.exception.retryable)
         self.assertEqual(ledger.count(), 1)
-        with sqlite3.connect(self.db) as connection:
+        with contextlib.closing(sqlite3.connect(self.db)) as connection, connection:
             status = connection.execute(
                 "SELECT status FROM review_host_executions"
             ).fetchone()[0]
@@ -569,7 +570,7 @@ class HostEndpointTests(unittest.TestCase):
                     self.client(app).run_isolated(task, control=control)
                 self.assertFalse(blocked.exception.retryable)
                 self.assertEqual(ledger.count(), 1)
-                with sqlite3.connect(database) as connection:
+                with contextlib.closing(sqlite3.connect(database)) as connection, connection:
                     status = connection.execute(
                         "SELECT status FROM review_host_executions"
                     ).fetchone()[0]

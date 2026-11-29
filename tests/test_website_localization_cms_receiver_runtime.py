@@ -36,6 +36,23 @@ CMS = HELPERS.CMS
 HTTP = HELPERS.HTTP
 
 
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
+
+
 class DurableCMSReceiverRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.publication_authority = HELPERS.Authority(
@@ -64,6 +81,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
         values.update(overrides)
         return RUNTIME.open_durable_cms_receiver(**values)
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS receiver runtime requires canonical POSIX paths and permissions")
     def test_composed_runtime_persists_across_worker_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receiver.sqlite3"
@@ -135,6 +153,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
             finally:
                 second.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS receiver runtime requires canonical POSIX paths and permissions")
     def test_filesystem_database_is_created_owner_only(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receiver.sqlite3"
@@ -147,6 +166,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_unsafe_filesystem_boundaries_block_before_sqlite_open(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -198,6 +218,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
             self.assertFalse((nested_private / "receiver.sqlite3").exists())
             self.assertFalse((private / "receiver.sqlite3").exists())
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS receiver runtime requires canonical POSIX paths and permissions")
     def test_runtime_blocks_if_database_permissions_change(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receiver.sqlite3"
@@ -222,6 +243,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
                 path.chmod(0o600)
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS receiver runtime requires canonical POSIX paths and permissions")
     def test_runtime_blocks_if_database_path_identity_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receiver.sqlite3"
@@ -239,6 +261,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS receiver runtime requires canonical POSIX paths and permissions")
     def test_concurrent_first_open_converges_on_private_database(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receiver.sqlite3"
@@ -354,6 +377,7 @@ class DurableCMSReceiverRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipIf(os.name == "nt", "Filesystem-backed durable CMS receiver runtime requires canonical POSIX paths and permissions")
     def test_separate_worker_connections_converge_on_one_publication(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receiver.sqlite3"

@@ -15,10 +15,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from tests import test_website_localization_cms_client as cms_support
-from tests import test_website_localization_cms_source_delivery as delivery_support
-
-
+import test_website_localization_cms_client as cms_support
+import test_website_localization_cms_source_delivery as delivery_support
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -67,6 +65,7 @@ class Authenticator:
         return result
 
 
+@unittest.skipIf(os.name == "nt", "Durable CMS source delivery runtime requires canonical POSIX filesystem paths and permissions")
 class SourceDeliveryHTTPTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0

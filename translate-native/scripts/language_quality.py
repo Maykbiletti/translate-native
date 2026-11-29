@@ -19,7 +19,24 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "6.21.0"
+def _load_version() -> str:
+    here = Path(__file__).resolve()
+    candidates = [here.parent / "VERSION"]
+    if len(here.parents) > 1:
+        candidates.insert(0, here.parents[1] / "VERSION")
+    if len(here.parents) > 2:
+        candidates.insert(0, here.parents[2] / "VERSION")
+    for candidate in candidates:
+        try:
+            value = candidate.read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return "0.0.0-unversioned"
+
+
+VERSION = _load_version()
 MAX_SIGNING_KEY_BYTES = 64 * 1024
 DANGEROUS_BIDI = {"\u202a", "\u202b", "\u202c", "\u202d", "\u202e"}
 ISOLATE_OPENERS = {"\u2066", "\u2067", "\u2068"}

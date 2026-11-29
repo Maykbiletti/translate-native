@@ -101,6 +101,10 @@ def load_verification_key(path: Path) -> bytes:
 
 
 def main() -> int:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="strict")
     try:
         request = json.loads(sys.stdin.read().lstrip("\ufeff"))
         task_kind = request["task_kind"]

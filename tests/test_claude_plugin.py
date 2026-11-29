@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html.entities
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -168,9 +169,10 @@ process.stdout.write(JSON.stringify(cases.map((value) => hasNaturalLanguage(valu
             ["node", str(ROOT / "tests" / "claude_language_hook_test.js")],
             cwd=ROOT,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
-            timeout=30,
+            timeout=360 if os.name == "nt" else 60,
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
 

@@ -37,6 +37,23 @@ TARGETS = {
 }
 
 
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
+
+
 class RuntimeAuthority:
     algorithm = "hmac-sha256"
     key_id = KEY_ID
@@ -199,6 +216,7 @@ class ResponseSubagentHTTPSRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(RUNTIME.ResponseReviewRuntimeError, "budgets"):
             RUNTIME.load_runtime_config(self.config_path)
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_configuration_and_secrets_are_protected_regular_files(self):
         if os.name == "nt":
             self.skipTest("POSIX permissions and links")

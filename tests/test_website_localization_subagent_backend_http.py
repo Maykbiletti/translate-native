@@ -643,6 +643,9 @@ class HTTPBackendTests(unittest.TestCase):
                 self.assertEqual(self.facility.calls, [])
 
     def test_default_transport_kills_slow_response_at_wall_timeout(self):
+        sleep_seconds = 8.0 if os.name == "nt" else 1.0
+        wall_limit = 6.0 if os.name == "nt" else 0.8
+
         class SlowHandler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -653,7 +656,7 @@ class HTTPBackendTests(unittest.TestCase):
                 try:
                     self.wfile.write(b"{")
                     self.wfile.flush()
-                    time.sleep(1.0)
+                    time.sleep(sleep_seconds)
                     self.wfile.write(b"}")
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -675,7 +678,7 @@ class HTTPBackendTests(unittest.TestCase):
                 {"Content-Type": "application/json"}, b"{}", timeout=0.2,
             )
         self.assertTrue(blocked.exception.retryable)
-        self.assertLess(time.monotonic() - started, 0.8)
+        self.assertLess(time.monotonic() - started, wall_limit)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ publication capability.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import importlib.util
@@ -406,12 +407,17 @@ class SQLiteReviewLedger:
         else:
             self._verify_schema()
 
+    @contextlib.contextmanager
     def _connect(self):
         connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 10000")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA busy_timeout = 10000")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _ensure_schema(self):
         with self._schema_lock, self._connect() as connection:

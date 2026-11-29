@@ -186,6 +186,23 @@ sys.stdout.buffer.write(raw(response))
 '''
 
 
+def _can_create_symlinks() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("ok", encoding="utf-8")
+            (root / "link").symlink_to(target)
+        return True
+    except OSError:
+        return False
+
+
+_CAN_CREATE_SYMLINKS = _can_create_symlinks()
+
+
 class CommandDriverTests(unittest.TestCase):
     def setUp(self):
         if os.name != "posix" or not Path("/proc/self/fd").exists():
@@ -561,6 +578,7 @@ class CommandDriverTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    @unittest.skipUnless(_CAN_CREATE_SYMLINKS, "Creating symbolic links requires Windows Developer Mode or administrator privilege")
     def test_linked_executable_and_working_directory_are_rejected(self):
         settings = json.loads(self.driver_file.read_text())["settings"]
         placeholder = dict(settings)

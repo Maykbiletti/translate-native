@@ -200,17 +200,20 @@ class TerminalNotificationProcessingTests(unittest.TestCase):
             first_connection.close()
 
             self.connection = sqlite3.connect(path)
-            second = RECEIVER.DurableCMSTerminalNotificationInbox(
-                self.connection, processing_max_attempts=9,
-            )
-            blocked = second.health(now=105)
-            self.assertEqual((blocked.status, blocked.expired_leases), (
-                "blocked", 1,
-            ))
-            recovered = second.claim_processing(
-                "second", now=105, lease_seconds=20,
-            )
-            self.assertEqual((recovered.attempt, recovered.max_attempts), (2, 3))
+            try:
+                second = RECEIVER.DurableCMSTerminalNotificationInbox(
+                    self.connection, processing_max_attempts=9,
+                )
+                blocked = second.health(now=105)
+                self.assertEqual((blocked.status, blocked.expired_leases), (
+                    "blocked", 1,
+                ))
+                recovered = second.claim_processing(
+                    "second", now=105, lease_seconds=20,
+                )
+                self.assertEqual((recovered.attempt, recovered.max_attempts), (2, 3))
+            finally:
+                self.connection.close()
 
     def test_parallel_workers_claim_distinct_notifications_once(self):
         payloads = [
