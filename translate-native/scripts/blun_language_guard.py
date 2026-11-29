@@ -17,11 +17,17 @@ from typing import Any
 
 def _load_version() -> str:
     here = Path(__file__).resolve()
-    candidates = [here.parent / "VERSION"]
+    candidates: list[Path] = []
     if len(here.parents) > 1:
-        candidates.insert(0, here.parents[1] / "VERSION")
+        candidates.append(here.parents[1] / "VERSION")
+    candidates.append(here.parent / "VERSION")
     if len(here.parents) > 2:
-        candidates.insert(0, here.parents[2] / "VERSION")
+        repo_root = here.parents[2]
+        if (
+            (repo_root / "installer" / "blun_language_guard.py").is_file()
+            and (repo_root / "translate-native" / "SKILL.md").is_file()
+        ):
+            candidates.append(repo_root / "VERSION")
     for candidate in candidates:
         try:
             value = candidate.read_text(encoding="utf-8-sig").strip()
@@ -908,7 +914,17 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _configure_utf8_stdio() -> None:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="strict")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
 def serve() -> int:
+    _configure_utf8_stdio()
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -926,6 +942,7 @@ def serve() -> int:
 
 
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="BLUN Language Guard")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("serve", help="Run the MCP server over stdio")

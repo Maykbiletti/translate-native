@@ -1428,6 +1428,7 @@ def _probe_skill_mcp_version(skill_dir: Path, expected_version: str) -> None:
     result = subprocess.run(
         [sys.executable, str(server), "serve"],
         input=request,
+        env=_utf8_python_env(),
         text=True,
         encoding="utf-8",
         capture_output=True,
@@ -1614,10 +1615,26 @@ def install(
     return 0
 
 
-def _run(command: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _utf8_python_env() -> dict[str, str]:
+    environment = os.environ.copy()
+    environment["PYTHONUTF8"] = "1"
+    environment["PYTHONIOENCODING"] = "utf-8"
+    return environment
+
+
+def _run(
+    command: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    run_env = env
+    if run_env is None and command and command[0] == sys.executable and "unittest" in command:
+        run_env = _utf8_python_env()
     return subprocess.run(
         command,
         cwd=cwd,
+        env=run_env,
+        stdin=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -2005,6 +2022,7 @@ def doctor() -> int:
     mcp = subprocess.run(
         [sys.executable, str(server), "serve"],
         input=probe,
+        env=_utf8_python_env(),
         text=True,
         encoding="utf-8",
         capture_output=True,

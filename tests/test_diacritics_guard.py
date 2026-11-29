@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -81,6 +82,42 @@ class DiacriticsCheckerTests(unittest.TestCase):
         result = run_checker("Clean text.", "x-test")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("x-test", result.stdout)
+
+    def test_cli_outputs_utf8_under_forced_cp1252_environment(self) -> None:
+        forced_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() != "PYTHONUTF8"
+        }
+        forced_env["PYTHONIOENCODING"] = "cp1252"
+        with tempfile.TemporaryDirectory() as directory:
+            czech_path = Path(directory) / "czech.md"
+            czech_path.write_text("Cestina a Dvorak.\n", encoding="utf-8")
+            czech = subprocess.run(
+                [sys.executable, str(CHECKER), "--language", "cs", str(czech_path)],
+                env=forced_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(czech.returncode, 1)
+            self.assertEqual(czech.stderr, b"")
+            czech_stdout = czech.stdout.decode("utf-8", errors="strict")
+            self.assertIn("cestina", czech_stdout.casefold())
+            self.assertIn("čeština", czech_stdout.casefold())
+
+            spanish_path = Path(directory) / "spanish.md"
+            spanish_path.write_text("Informacion para el senor en esta pagina.\n", encoding="utf-8")
+            spanish = subprocess.run(
+                [sys.executable, str(CHECKER), "--language", "es", str(spanish_path)],
+                env=forced_env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(spanish.returncode, 1)
+            self.assertEqual(spanish.stderr, b"")
+            spanish_stdout = spanish.stdout.decode("utf-8", errors="strict")
+            self.assertIn("informacion", spanish_stdout.casefold())
+            self.assertIn("información", spanish_stdout.casefold())
 
 
 if __name__ == "__main__":
