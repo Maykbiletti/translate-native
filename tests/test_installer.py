@@ -66,8 +66,13 @@ class InstallerTests(unittest.TestCase):
             mock.patch.dict(
                 os.environ,
                 {
+                    "HOME": str(home),
+                    "USERPROFILE": str(home),
+                    "XDG_CONFIG_HOME": str(home / ".config"),
+                    "GNUPGHOME": str(home / ".gnupg"),
                     "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CONFIG_GLOBAL": str(gitconfig),
+                    "GIT_TERMINAL_PROMPT": "0",
                 },
             ),
             mock.patch.object(
@@ -5405,8 +5410,18 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(INSTALLER.SERVICE_COMMAND, self._isolated_home / ".local" / "bin" / "blun-language-guard-service")
         self.assertEqual(INSTALLER.HEALTH_CONFIG, self._isolated_home / ".config" / "blun-language-guard" / "health-monitor.json")
         self.assertIsNone(INSTALLER.shutil.which("claude"))
+        self.assertEqual(os.environ.get("HOME"), str(self._isolated_home))
+        self.assertEqual(os.environ.get("USERPROFILE"), str(self._isolated_home))
+        self.assertEqual(os.environ.get("XDG_CONFIG_HOME"), str(self._isolated_home / ".config"))
+        self.assertEqual(os.environ.get("GNUPGHOME"), str(self._isolated_home / ".gnupg"))
         self.assertEqual(os.environ.get("GIT_CONFIG_NOSYSTEM"), "1")
         self.assertEqual(os.environ.get("GIT_CONFIG_GLOBAL"), str(self._isolated_home / "empty.gitconfig"))
+        self.assertEqual(os.environ.get("GIT_TERMINAL_PROMPT"), "0")
+
+    def test_run_detaches_stdin_with_devnull(self) -> None:
+        result = INSTALLER._run([sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "''")
 
 
 if __name__ == "__main__":

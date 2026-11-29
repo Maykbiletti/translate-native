@@ -276,6 +276,85 @@ class LanguageGuardMCPTests(unittest.TestCase):
         response = json.loads(result.stdout.splitlines()[0])
         self.assertEqual(response["result"]["serverInfo"]["version"], expected)
 
+    def test_load_version_prefers_skill_local_version_and_ignores_foreign_parent_version(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            skills_root = Path(directory) / ".claude" / "skills"
+            skill_copy = skills_root / "translate-native"
+            shutil.copytree(ROOT / "translate-native", skill_copy)
+            (skills_root / "VERSION").write_text("9.9.9-foreign\n", encoding="utf-8")
+            (skill_copy / "VERSION").write_text("6.199.0\n", encoding="utf-8")
+
+            request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+            result = subprocess.run(
+                [sys.executable, str(skill_copy / "scripts" / "blun_language_guard.py"), "serve"],
+                input=request,
+                text=True, encoding="utf-8",
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            response = json.loads(result.stdout.splitlines()[0])
+            self.assertEqual(response["result"]["serverInfo"]["version"], "6.199.0")
+
+            quality_probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import importlib.util, pathlib, sys; "
+                        "p = pathlib.Path(sys.argv[1]); "
+                        "spec = importlib.util.spec_from_file_location('lq_copy', p); "
+                        "mod = importlib.util.module_from_spec(spec); "
+                        "spec.loader.exec_module(mod); "
+                        "print(mod.VERSION)"
+                    ),
+                    str(skill_copy / "scripts" / "language_quality.py"),
+                ],
+                text=True, encoding="utf-8",
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(quality_probe.returncode, 0, quality_probe.stderr)
+            self.assertEqual(quality_probe.stdout.strip(), "6.199.0")
+
+            # Without a skill-local VERSION, an unrelated parent VERSION (not a repo root) must not win.
+            (skill_copy / "VERSION").unlink()
+            unversioned_mcp = subprocess.run(
+                [sys.executable, str(skill_copy / "scripts" / "blun_language_guard.py"), "serve"],
+                input=request,
+                text=True, encoding="utf-8",
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(unversioned_mcp.returncode, 0, unversioned_mcp.stderr)
+            unversioned_resp = json.loads(unversioned_mcp.stdout.splitlines()[0])
+            self.assertEqual(unversioned_resp["result"]["serverInfo"]["version"], "0.0.0-unversioned")
+
+            unversioned_quality = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import importlib.util, pathlib, sys; "
+                        "p = pathlib.Path(sys.argv[1]); "
+                        "spec = importlib.util.spec_from_file_location('lq_copy2', p); "
+                        "mod = importlib.util.module_from_spec(spec); "
+                        "spec.loader.exec_module(mod); "
+                        "print(mod.VERSION)"
+                    ),
+                    str(skill_copy / "scripts" / "language_quality.py"),
+                ],
+                text=True, encoding="utf-8",
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(unversioned_quality.returncode, 0, unversioned_quality.stderr)
+            self.assertEqual(unversioned_quality.stdout.strip(), "0.0.0-unversioned")
+
     def test_mcp_starts_from_isolated_installed_scripts_layout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             installed_scripts = Path(directory) / "scripts"

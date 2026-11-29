@@ -17,11 +17,17 @@ from typing import Any
 
 def _load_version() -> str:
     here = Path(__file__).resolve()
-    candidates = [here.parent / "VERSION"]
+    candidates: list[Path] = []
     if len(here.parents) > 1:
-        candidates.insert(0, here.parents[1] / "VERSION")
+        candidates.append(here.parents[1] / "VERSION")
+    candidates.append(here.parent / "VERSION")
     if len(here.parents) > 2:
-        candidates.insert(0, here.parents[2] / "VERSION")
+        repo_root = here.parents[2]
+        if (
+            (repo_root / "installer" / "blun_language_guard.py").is_file()
+            and (repo_root / "translate-native" / "SKILL.md").is_file()
+        ):
+            candidates.append(repo_root / "VERSION")
     for candidate in candidates:
         try:
             value = candidate.read_text(encoding="utf-8-sig").strip()
