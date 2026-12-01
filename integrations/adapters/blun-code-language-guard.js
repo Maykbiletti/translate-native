@@ -414,6 +414,9 @@ function resolveResponseReviewEnabled(config = {}, environment = process.env) {
 }
 
 function createBlunLanguageGuard({ store, getConfig, environment = process.env }) {
+  const defaultSessionId = `blun-code-session-${crypto.randomBytes(16).toString("hex")}`;
+  const retiredContexts = new WeakSet();
+
   function context({ messages, meta = {}, channel = "desktop" }) {
     const prompt = String(messages?.[messages.length - 1]?.content || "");
     const config = getConfig?.() || {};
@@ -479,7 +482,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     const sessionId = route.taskKind === "rewrite"
       ? route.sessionId
       : (route.taskKind === "response" && required)
-        ? (suppliedSessionId || `blun-code-turn-${crypto.randomBytes(16).toString("hex")}`)
+        ? (suppliedSessionId || defaultSessionId)
         : suppliedSessionId;
     const sessionEpoch = route.taskKind === "rewrite"
       ? route.sessionEpoch
@@ -525,6 +528,9 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
   async function prepareContext(guardContext) {
     if (guardContext?.required === false) return guardContext;
     if (guardContext?.route?.taskKind === "response") {
+      if (retiredContexts.has(guardContext)) {
+        throw new LanguageGuardBlocked("response session is already retired", "guard_unavailable");
+      }
       if (guardContext.sessionEpochSource === "generated" && !guardContext.sessionEpochRegistered) {
         const registered = await callGuardService(
           guardContext.endpoint,
@@ -588,6 +594,9 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     if (!guardContext || guardContext.required !== true || guardContext?.route?.taskKind !== "response") {
       throw new LanguageGuardBlocked("response review is not enabled for this host context", "invalid_host_context");
     }
+    if (retiredContexts.has(guardContext)) {
+      throw new LanguageGuardBlocked("response session is already retired", "guard_unavailable");
+    }
     const targetText = typeof candidate === "string" ? candidate : candidate?.targetText;
     if (typeof targetText !== "string" || !targetText.trim()) {
       throw new LanguageGuardBlocked("target_text is required for response review", "invalid_host_context");
@@ -631,6 +640,32 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       reviewContextToken: prepared.review_context_token,
       expiresIn: prepared.expires_in,
     };
+  }
+
+  async function retireContext(guardContext, { bestEffort = false } = {}) {
+    if (!guardContext || guardContext.required !== true || guardContext?.route?.taskKind !== "response") {
+      return { retired: false };
+    }
+    if (retiredContexts.has(guardContext)) return { retired: true };
+    retiredContexts.add(guardContext);
+    if (!guardContext.endpoint || !guardContext.sessionId || !guardContext.sessionEpoch) {
+      return { retired: false };
+    }
+    try {
+      const retired = await callGuardService(
+        guardContext.endpoint,
+        {
+          operation: "retire_session_epoch",
+          session_id: guardContext.sessionId,
+          session_epoch: guardContext.sessionEpoch,
+        },
+        { serviceToken: guardContext.serviceToken },
+      );
+      return { retired: retired?.retired === true };
+    } catch (error) {
+      if (bestEffort) return { retired: false };
+      throw error;
+    }
   }
 
   function mandatoryInstruction(guardContext) {
@@ -678,7 +713,12 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
   }
 
   async function releaseResult(result, guardContext, emit) {
-    if (result?.error || result?.cancelled) return result;
+    if (result?.error || result?.cancelled) {
+      if (guardContext?.required === true && guardContext?.route?.taskKind === "response") {
+        await retireContext(guardContext, { bestEffort: true });
+      }
+      return result;
+    }
     if (guardContext?.required === false) {
       // Older callers still use the default buffered emitter: deliver their final text once.
       if (typeof emit === "function") {
@@ -688,17 +728,27 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       }
       return result;
     }
+    if (guardContext?.route?.taskKind === "response" && retiredContexts.has(guardContext)) {
+      throw new LanguageGuardBlocked("response session is already retired", "receipt_rejected");
+    }
     const rawEnvelope = result?.answer || result?.reply || "";
-    const verified = await verifyForDelivery({
-      rawEnvelope,
-      hostContext: guardContext.hostContext,
-      endpoint: guardContext.endpoint,
-      serviceToken: guardContext.serviceToken,
-      agentId: guardContext.agentId,
-      channel: guardContext.channel,
-      sessionId: guardContext.sessionId,
-      sessionEpoch: guardContext.sessionEpoch,
-    });
+    let verified;
+    try {
+      verified = await verifyForDelivery({
+        rawEnvelope,
+        hostContext: guardContext.hostContext,
+        endpoint: guardContext.endpoint,
+        serviceToken: guardContext.serviceToken,
+        agentId: guardContext.agentId,
+        channel: guardContext.channel,
+        sessionId: guardContext.sessionId,
+        sessionEpoch: guardContext.sessionEpoch,
+      });
+    } finally {
+      if (guardContext?.route?.taskKind === "response" && guardContext.sessionEpochSource === "generated") {
+        await retireContext(guardContext, { bestEffort: true });
+      }
+    }
     if (typeof emit === "function") {
       emit({ type: "text-delta", delta: verified.text, languageGuardVerified: true });
       emit({ type: "done", answer: verified.text, languageGuardVerified: true });
@@ -724,6 +774,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     context,
     prepareContext,
     prepareResponseReview,
+    retireContext,
     mandatoryInstruction,
     decorateMessages,
     bufferedEmitter,

@@ -317,6 +317,10 @@ const server = net.createServer(socket => {
     if (request.operation === "register_session_epoch") {
       registeredEpochs.set(request.session_id, request.session_epoch);
       response = { status: "PASS", registered: true };
+    } else if (request.operation === "retire_session_epoch") {
+      const active = registeredEpochs.get(request.session_id) === request.session_epoch;
+      if (active) registeredEpochs.set(request.session_id, `retired-${records.length}`);
+      response = { status: active ? "PASS" : "BLOCK", retired: active };
     } else if (request.operation === "prepare_response_review") {
       const valid = registeredEpochs.get(request.session_id) === request.session_epoch
         && request.task_kind === "response" && Boolean(request.target_text);
@@ -449,16 +453,44 @@ server.listen(0, "127.0.0.1", async () => {
     assert.equal(released.answer, "Natürlich ist das möglich.");
     assert.equal(released.languageGuardVerified, true);
     assert.equal(released.languageGuard.languageSource, "config.language");
-    assert.deepEqual(records.slice(-2).map(request => request.operation), ["authorize_delivery", "consume_delivery"]);
-    assert.equal(records.at(-1).task_kind, "response");
-    assert.equal(records.at(-1).service_token, "service-token-with-at-least-32-characters");
+    assert.deepEqual(
+      records.slice(-3).map(request => request.operation),
+      ["authorize_delivery", "consume_delivery", "retire_session_epoch"],
+    );
+    assert.equal(records.at(-2).task_kind, "response");
+    assert.equal(records.at(-2).service_token, "service-token-with-at-least-32-characters");
     assert.ok(!JSON.stringify(events).includes("secret draft"));
 
+    // Replay of the retired turn context must fail closed without emitting.
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Natürlich ist das möglich.", release_token: "valid" }) },
+      preparedResponseContext,
+      () => assert.fail("retired context must not emit"),
+    ), error => error.code === "receipt_rejected");
+
+    // Tampered token on a fresh turn must fail closed and retire its epoch.
+    const tamperedContext = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Noch eine Frage." }], meta: {}, channel: "desktop",
+    }));
     await assert.rejects(() => guard.releaseResult(
       { answer: JSON.stringify({ target_text: "Manipuliert", release_token: "wrong" }) },
-      preparedResponseContext,
+      tamperedContext,
       () => assert.fail("blocked text must not emit"),
     ));
+    assert.equal(records.at(-1).operation, "retire_session_epoch");
+
+    // Cancelled turn must retire its epoch so an old token cannot be delivered later.
+    const cancelledContext = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Abbruch-Test." }], meta: {}, channel: "desktop",
+    }));
+    const cancelled = await guard.releaseResult({ cancelled: true }, cancelledContext);
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(records.at(-1).operation, "retire_session_epoch");
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Alte Antwort.", release_token: "valid" }) },
+      cancelledContext,
+      () => assert.fail("cancelled turn must not emit"),
+    ), error => error.code === "receipt_rejected");
 
     const rewriteBase = guard.context({
       messages: [{ role: "user", content: "Muokkaa teksti luontevammaksi." }],

@@ -273,12 +273,14 @@ for (const toggle of [false, true]) {
             thread.start()
             try:
                 endpoint = f"tcp:127.0.0.1:{server.server_address[1]}"
+                mcp_script = str(ROOT / "translate-native" / "scripts" / "blun_language_guard.py")
                 script = r"""
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { callGuardService } = require("./integrations/adapters/node-language-guard");
 const { createBlunLanguageGuard } = require("./integrations/adapters/blun-code-language-guard");
 
-const [endpoint, tokenFile] = process.argv.slice(1);
+const [endpoint, tokenFile, pythonExe, mcpScript] = process.argv.slice(1);
 const store = {
   getAllInternal() {
     return [{ id: "guard-id", name: "blun-language-guard", enabled: true }];
@@ -291,11 +293,71 @@ const store = {
   },
 };
 
+function callRealMcp({ cliArgs = [], envOverrides = {}, requests }) {
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith("BLUN_LANGUAGE_GUARD_")),
+  );
+  const env = {
+    ...cleanEnv,
+    PYTHONUTF8: "1",
+    PYTHONIOENCODING: "utf-8",
+    BLUN_LANGUAGE_GUARD_SERVICE_ENDPOINT: endpoint,
+    BLUN_LANGUAGE_GUARD_SERVICE_TOKEN_FILE: tokenFile,
+    ...envOverrides,
+  };
+  const input = requests.map((req, index) => JSON.stringify({ jsonrpc: "2.0", id: index + 1, ...req })).join("\n") + "\n";
+  const proc = spawnSync(pythonExe, ["-I", mcpScript, "serve", ...cliArgs], {
+    input,
+    env,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(proc.status, 0, proc.stderr || proc.stdout);
+  return proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+}
+
 (async () => {
-  const targetA = "Natürlich ist das möglich. Die Prüfung lief über den isolierten Guard.";
+  const targetA = "Natürlich ist das möglich. Die Prüfung lief über MCP und den isolierten Guard.";
+  const targetCancel = "Diese abgebrochene Antwort darf später nicht ausgeliefert werden.";
   const targetB = "Ja, der Umgebungsschalter aktiviert die Sitzungsprüfung sauber.";
 
-  // 1. Host config switch ON with default turn-scoped session & epoch.
+  // 0. OFF (default): MCP omits release_response and blocks direct calls; adapter does not call Guard.
+  const [offToolsResp, offCallResp] = callRealMcp({
+    requests: [
+      { method: "tools/list", params: {} },
+      { method: "tools/call", params: { name: "release_response", arguments: { target_text: targetA, language: "de-DE" } } },
+    ],
+  });
+  const offToolNames = offToolsResp.result.tools.map(t => t.name);
+  assert.ok(!offToolNames.includes("release_response"));
+  assert.ok(offToolNames.includes("release_translation"));
+  assert.equal(offCallResp.result.isError, true);
+  assert.equal(offCallResp.result.structuredContent.reason, "response-review-disabled");
+
+  const defaultOffGuard = createBlunLanguageGuard({
+    store,
+    getConfig: () => ({ language: "de-DE" }),
+    environment: {},
+  });
+  const defaultOffCtx = defaultOffGuard.context({ messages: [{ role: "user", content: "Hallo" }], channel: "desktop" });
+  assert.equal(defaultOffCtx.required, false);
+  const plainBefore = { answer: "Standardantwort ohne Prüfung." };
+  assert.equal(await defaultOffGuard.releaseResult(plainBefore, defaultOffCtx), plainBefore);
+
+  // 1. ON (config switch + real MCP serve --response-review on):
+  //    Calling MCP release_response WITHOUT review_context_token must block fail-closed.
+  const [onToolsResp, missingCtxResp] = callRealMcp({
+    cliArgs: ["--response-review", "on"],
+    requests: [
+      { method: "tools/list", params: {} },
+      { method: "tools/call", params: { name: "release_response", arguments: { target_text: targetA, language: "de-DE" } } },
+    ],
+  });
+  assert.ok(onToolsResp.result.tools.map(t => t.name).includes("release_response"));
+  assert.equal(missingCtxResp.result.isError, true);
+  assert.equal(missingCtxResp.result.structuredContent.release_allowed, false);
+
+  // Full host-adapter -> real MCP release_response -> real GuardService -> releaseResult (auto-retires epoch!).
   const configOnGuard = createBlunLanguageGuard({
     store,
     getConfig: () => ({ language: "de-DE", languageGuardResponseReview: true }),
@@ -310,16 +372,27 @@ const store = {
   assert.equal(baseCtx.route.taskKind, "response");
   const preparedCtx = await configOnGuard.prepareContext(baseCtx);
   const reviewCtx = await configOnGuard.prepareResponseReview(preparedCtx, targetA);
-  const releasedA = await callGuardService(endpoint, {
-    operation: "release",
-    task_kind: "response",
-    target_text: targetA,
-    language: "de-DE",
-    content_type: "prose",
-    agent_id: preparedCtx.agentId,
-    channel: preparedCtx.channel,
-    review_context_token: reviewCtx.reviewContextToken,
-  }, { serviceToken: preparedCtx.serviceToken });
+  const [mcpReleasedA] = callRealMcp({
+    cliArgs: ["--response-review", "on"],
+    envOverrides: {
+      BLUN_LANGUAGE_GUARD_AGENT_ID: preparedCtx.agentId,
+      BLUN_LANGUAGE_GUARD_CHANNEL: preparedCtx.channel,
+    },
+    requests: [{
+      method: "tools/call",
+      params: {
+        name: "release_response",
+        arguments: {
+          target_text: targetA,
+          language: "de-DE",
+          content_type: "prose",
+          review_context_token: reviewCtx.reviewContextToken,
+        },
+      },
+    }],
+  });
+  assert.equal(mcpReleasedA.result.isError, false, JSON.stringify(mcpReleasedA));
+  const releasedA = mcpReleasedA.result.structuredContent;
   assert.equal(releasedA.release_allowed, true);
   const emittedA = [];
   const deliveredA = await configOnGuard.releaseResult(
@@ -332,33 +405,127 @@ const store = {
   assert.deepEqual(emittedA.map(e => e.type), ["text-delta", "done"]);
   assert.equal(emittedA[1].answer, targetA);
 
-  // Tampered output must be rejected without emitting.
+  // Because releaseResult automatically retired the generated turn epoch on GuardService,
+  // replaying the exact same release_token directly at GuardService MUST fail closed (no manual retire!).
+  const replayDirect = await callGuardService(endpoint, {
+    operation: "authorize_delivery",
+    task_kind: "response",
+    source_text: "",
+    target_text: targetA,
+    language: "de-DE",
+    release_token: releasedA.release_token,
+    content_type: "prose",
+    short_text_reviewed: false,
+    session_id: preparedCtx.sessionId,
+    session_epoch: preparedCtx.sessionEpoch,
+    agent_id: preparedCtx.agentId,
+    channel: preparedCtx.channel,
+  }, { serviceToken: preparedCtx.serviceToken });
+  assert.equal(replayDirect.valid, false);
+  assert.equal(replayDirect.status, "BLOCK");
+
+  // Tampered output on a fresh turn must be rejected without emitting and retire its epoch.
+  const tamperedCtx = await configOnGuard.prepareContext(configOnGuard.context({
+    messages: [{ role: "user", content: "Manipulationsprobe" }],
+    meta: { agentName: "king-agent" },
+    channel: "desktop",
+  }));
+  const reviewTamper = await configOnGuard.prepareResponseReview(tamperedCtx, targetA);
+  const [mcpTamperRelease] = callRealMcp({
+    cliArgs: ["--response-review", "on"],
+    envOverrides: {
+      BLUN_LANGUAGE_GUARD_AGENT_ID: tamperedCtx.agentId,
+      BLUN_LANGUAGE_GUARD_CHANNEL: tamperedCtx.channel,
+    },
+    requests: [{
+      method: "tools/call",
+      params: {
+        name: "release_response",
+        arguments: {
+          target_text: targetA,
+          language: "de-DE",
+          content_type: "prose",
+          review_context_token: reviewTamper.reviewContextToken,
+        },
+      },
+    }],
+  });
+  const tamperToken = mcpTamperRelease.result.structuredContent.release_token;
   await assert.rejects(
     () => configOnGuard.releaseResult(
-      { answer: JSON.stringify({ target_text: targetA + " manipuliert", release_token: releasedA.release_token }) },
-      preparedCtx,
+      { answer: JSON.stringify({ target_text: targetA + " manipuliert", release_token: tamperToken }) },
+      tamperedCtx,
       () => assert.fail("tampered text must not emit"),
     ),
     error => error.code === "receipt_rejected",
   );
 
-  // Retired session epoch must block delivery even with a previously signed token.
-  const retired = await callGuardService(endpoint, {
-    operation: "retire_session_epoch",
-    session_id: preparedCtx.sessionId,
-    session_epoch: preparedCtx.sessionEpoch,
-  }, { serviceToken: preparedCtx.serviceToken });
-  assert.equal(retired.retired, true);
+  // Cancelled turn: after releaseResult({ cancelled: true }), an already-signed token can NEVER be delivered.
+  const cancelCtx = await configOnGuard.prepareContext(configOnGuard.context({
+    messages: [{ role: "user", content: "Abbruch" }],
+    meta: { agentName: "king-agent" },
+    channel: "desktop",
+  }));
+  const reviewCancel = await configOnGuard.prepareResponseReview(cancelCtx, targetCancel);
+  const [mcpCancelRelease] = callRealMcp({
+    cliArgs: ["--response-review", "on"],
+    envOverrides: {
+      BLUN_LANGUAGE_GUARD_AGENT_ID: cancelCtx.agentId,
+      BLUN_LANGUAGE_GUARD_CHANNEL: cancelCtx.channel,
+    },
+    requests: [{
+      method: "tools/call",
+      params: {
+        name: "release_response",
+        arguments: {
+          target_text: targetCancel,
+          language: "de-DE",
+          content_type: "prose",
+          review_context_token: reviewCancel.reviewContextToken,
+        },
+      },
+    }],
+  });
+  const cancelToken = mcpCancelRelease.result.structuredContent.release_token;
+  const cancelRes = await configOnGuard.releaseResult({ cancelled: true }, cancelCtx);
+  assert.equal(cancelRes.cancelled, true);
   await assert.rejects(
     () => configOnGuard.releaseResult(
-      { answer: JSON.stringify({ target_text: targetA, release_token: releasedA.release_token }) },
-      preparedCtx,
-      () => assert.fail("retired epoch must not emit"),
+      { answer: JSON.stringify({ target_text: targetCancel, release_token: cancelToken }) },
+      cancelCtx,
+      () => assert.fail("cancelled turn must not emit"),
     ),
     error => error.code === "receipt_rejected",
   );
+  const cancelDirect = await callGuardService(endpoint, {
+    operation: "authorize_delivery",
+    task_kind: "response",
+    source_text: "",
+    target_text: targetCancel,
+    language: "de-DE",
+    release_token: cancelToken,
+    content_type: "prose",
+    short_text_reviewed: false,
+    session_id: cancelCtx.sessionId,
+    session_epoch: cancelCtx.sessionEpoch,
+    agent_id: cancelCtx.agentId,
+    channel: cancelCtx.channel,
+  }, { serviceToken: cancelCtx.serviceToken });
+  assert.equal(cancelDirect.valid, false);
 
-  // 2. Host environment switch ON with explicit host sessionId + sessionEpoch.
+  // Additional turns without meta.sessionId must reuse the single instance session bucket (bounded bindings).
+  for (let i = 0; i < 3; i += 1) {
+    const loopCtx = await configOnGuard.prepareContext(configOnGuard.context({
+      messages: [{ role: "user", content: `Runde ${i}` }],
+      meta: { agentName: "king-agent" },
+      channel: "desktop",
+    }));
+    assert.equal(loopCtx.sessionId, preparedCtx.sessionId);
+    const loopRetire = await configOnGuard.retireContext(loopCtx);
+    assert.equal(loopRetire.retired, true);
+  }
+
+  // 2. Host environment switch ON with explicit host sessionId + sessionEpoch + explicit retireContext.
   const envOnGuard = createBlunLanguageGuard({
     store,
     getConfig: () => ({ language: "de-DE" }),
@@ -372,25 +539,51 @@ const store = {
   });
   assert.equal(envCtx.required, true);
   const reviewCtxB = await envOnGuard.prepareResponseReview(envCtx, targetB);
-  const releasedB = await callGuardService(endpoint, {
-    operation: "release",
-    task_kind: "response",
-    target_text: targetB,
-    language: "de-DE",
-    content_type: "prose",
-    agent_id: envCtx.agentId,
-    channel: envCtx.channel,
-    review_context_token: reviewCtxB.reviewContextToken,
-  }, { serviceToken: envCtx.serviceToken });
-  assert.equal(releasedB.release_allowed, true);
+  const [mcpReleasedB] = callRealMcp({
+    envOverrides: {
+      BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW: "1",
+      BLUN_LANGUAGE_GUARD_AGENT_ID: envCtx.agentId,
+      BLUN_LANGUAGE_GUARD_CHANNEL: envCtx.channel,
+    },
+    requests: [{
+      method: "tools/call",
+      params: {
+        name: "release_response",
+        arguments: {
+          target_text: targetB,
+          language: "de-DE",
+          content_type: "prose",
+          review_context_token: reviewCtxB.reviewContextToken,
+        },
+      },
+    }],
+  });
+  assert.equal(mcpReleasedB.result.isError, false, JSON.stringify(mcpReleasedB));
+  const releasedB = mcpReleasedB.result.structuredContent;
   const deliveredB = await envOnGuard.releaseResult(
     { answer: JSON.stringify({ target_text: targetB, release_token: releasedB.release_token }) },
     envCtx,
   );
   assert.equal(deliveredB.answer, targetB);
   assert.equal(deliveredB.languageGuardVerified, true);
+  const hostRetired = await envOnGuard.retireContext(envCtx);
+  assert.equal(hostRetired.retired, true);
+  await assert.rejects(
+    () => envOnGuard.releaseResult(
+      { answer: JSON.stringify({ target_text: targetB, release_token: releasedB.release_token }) },
+      envCtx,
+      () => assert.fail("host-retired session must not emit"),
+    ),
+    error => error.code === "receipt_rejected",
+  );
 
-  // 3. Switching back OFF via host config overrides env=1 while keeping publish/publication fail-closed.
+  // 3. BACK TO OFF: CLI --response-review off and host config false override env=1; publish/publication stay fail-closed.
+  const [backOffToolsResp] = callRealMcp({
+    cliArgs: ["--response-review", "off"],
+    envOverrides: { BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW: "1" },
+    requests: [{ method: "tools/list", params: {} }],
+  });
+  assert.ok(!backOffToolsResp.result.tools.map(t => t.name).includes("release_response"));
   const switchedOffGuard = createBlunLanguageGuard({
     store,
     getConfig: () => ({ language: "de-DE", languageGuardResponseReview: false }),
@@ -401,8 +594,8 @@ const store = {
     channel: "desktop",
   });
   assert.equal(offCtx.required, false);
-  const plain = { answer: "Ungeprüfte Standardantwort." };
-  assert.equal(await switchedOffGuard.releaseResult(plain, offCtx), plain);
+  const plainAfter = { answer: "Ungeprüfte Standardantwort nach Rückschaltung." };
+  assert.equal(await switchedOffGuard.releaseResult(plainAfter, offCtx), plainAfter);
   assert.throws(() => switchedOffGuard.context({
     messages: [], meta: { languageGuardTaskKind: "response", languageGuardOperation: "publish", languageGuardLanguage: "de-DE" },
   }), error => error.code === "mode_confusion");
@@ -410,24 +603,41 @@ const store = {
     messages: [], meta: { languageGuardTaskKind: "response", languageGuardOperation: "publication", languageGuardLanguage: "de-DE" },
   }), error => error.code === "mode_confusion");
 
-  process.stdout.write(JSON.stringify({ ok: true, tokenA: releasedA.release_token, tokenB: releasedB.release_token }));
+  process.stdout.write(JSON.stringify({
+    ok: true,
+    tokenA: releasedA.release_token,
+    tokenB: releasedB.release_token,
+    defaultSessionId: preparedCtx.sessionId,
+    retiredEpochs: [preparedCtx.sessionEpoch, tamperedCtx.sessionEpoch, cancelCtx.sessionEpoch, hostEpoch],
+  }));
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
 """
                 result = subprocess.run(
-                    ["node", "-e", script, endpoint, str(token_path)],
+                    ["node", "-e", script, endpoint, str(token_path), sys.executable, mcp_script],
                     cwd=ROOT,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
-                    timeout=20,
+                    timeout=30,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 payload = json.loads(result.stdout)
                 self.assertTrue(payload["ok"])
-                self.assertEqual(len(reviewer.calls), 2)
+                # 4 real MCP release_response calls: targetA, tamperProbe, cancelledTurn, targetB.
+                self.assertEqual(len(reviewer.calls), 4)
+                # Bounded session bindings: 1 bucket for defaultSessionId across 6 turns + 1 for king-host-session.
+                self.assertEqual(len(service.session_epochs), 2)
+                self.assertEqual(len(service.session_epoch_history), 2)
+                # Zero turn epochs remain active (all replaced by retirement tombstones).
+                active_epoch_hashes = set(service.session_epochs.values())
+                for retired_epoch in payload["retiredEpochs"]:
+                    self.assertNotIn(
+                        hashlib.sha256(retired_epoch.encode("utf-8")).hexdigest(),
+                        active_epoch_hashes,
+                    )
                 records = [
                     json.loads(line)
                     for line in (root / "audit.jsonl").read_text(encoding="utf-8").splitlines()
