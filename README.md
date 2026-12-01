@@ -112,6 +112,7 @@ By default, **BLUN Language Guard checks translations, localizations, transcreat
 | Surface | Default (`off`) | Explicit host opt-in (`on`) | Explicit host switch-off (`off`) |
 | --- | --- | --- | --- |
 | **MCP server (`blun_language_guard.py serve`)** | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW` unset or `0` (`release_response` omitted from `tools/list`, fails closed if called) | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1` or `--response-review on` | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=0` or `--response-review off` (overrides inherited env) |
+| **Persistent HTTP MCP (`mcp_http_gateway.py`)** | Installed service leaves `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW` unset (`off`) | Set `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1` in the host service environment (not auto-set by installer) | Unset or set `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=0` in the host service environment |
 | **BLUN King host adapter (`blun-code-language-guard.js`)** | `languageGuardResponseReview` omitted or `false` | `languageGuardResponseReview: true` (or env `=1`) | `languageGuardResponseReview: false` (overrides env `=1`) |
 | **Portable delivery CLI (`enforced_delivery.py`)** | No flag and env unset/`0` | `--review-response` (or env `=1`) | `--no-review-response` (overrides env `=1`) |
 | **Claude hooks & portable `pre_output_guard.py`** | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW` unset or `0` | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1` | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=0` |

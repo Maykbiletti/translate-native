@@ -1907,6 +1907,46 @@ def update_claude_plugin(expected_version: str, executable: str | None = None) -
     return result
 
 
+def _probe_live_stdio_mcp(root: Path) -> tuple[bool, str]:
+    server = root / "translate-native" / "scripts" / "blun_language_guard.py"
+    probe = (
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
+        '{"jsonrpc":"2.0","id":3,"method":"prompts/list"}\n'
+    )
+    mcp_env = _utf8_python_env()
+    expect_response_review = mcp_env.get("BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW", "").strip() == "1"
+    mcp = subprocess.run(
+        [sys.executable, str(server), "serve"],
+        input=probe,
+        env=mcp_env,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
+    listed_tools: set[str] = set()
+    for raw_line in mcp.stdout.splitlines():
+        try:
+            payload = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+        if payload.get("id") == 2 and isinstance(payload.get("result"), dict):
+            listed_tools = {
+                tool.get("name")
+                for tool in payload["result"].get("tools", [])
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+            }
+    tools_ok = (
+        mcp.returncode == 0
+        and {"validate_text", "release_translation", "verify_release_token", "rewrite_text"} <= listed_tools
+        and (("release_response" in listed_tools) == expect_response_review)
+        and "translate-native" in mcp.stdout
+        and "Never use release_response to bypass" in mcp.stdout
+    )
+    return tools_ok, mcp.stderr.strip() or mcp.stdout[:240]
+
+
 def doctor() -> int:
     root = repository_root()
     expected_version = (root / "VERSION").read_text(encoding="utf-8-sig").strip()
@@ -2013,41 +2053,8 @@ def doctor() -> int:
         ))
     tests = _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"], root)
     checks.append(("test suite", tests.returncode == 0, tests.stderr.strip() or tests.stdout.strip()))
-    server = root / "translate-native" / "scripts" / "blun_language_guard.py"
-    probe = (
-        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
-        '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
-        '{"jsonrpc":"2.0","id":3,"method":"prompts/list"}\n'
-    )
-    mcp = subprocess.run(
-        [sys.executable, str(server), "serve"],
-        input=probe,
-        env=_utf8_python_env(),
-        text=True,
-        encoding="utf-8",
-        capture_output=True,
-        check=False,
-    )
-    listed_tools: set[str] = set()
-    for raw_line in mcp.stdout.splitlines():
-        try:
-            payload = json.loads(raw_line)
-        except json.JSONDecodeError:
-            continue
-        if payload.get("id") == 2 and isinstance(payload.get("result"), dict):
-            listed_tools = {
-                tool.get("name")
-                for tool in payload["result"].get("tools", [])
-                if isinstance(tool, dict) and isinstance(tool.get("name"), str)
-            }
-    tools_ok = (
-        mcp.returncode == 0
-        and {"validate_text", "release_translation", "verify_release_token", "rewrite_text"} <= listed_tools
-        and "release_response" not in listed_tools
-        and "translate-native" in mcp.stdout
-        and "Never use release_response to bypass" in mcp.stdout
-    )
-    checks.append(("live MCP tools", tools_ok, mcp.stderr.strip() or mcp.stdout[:240]))
+    tools_ok, tools_detail = _probe_live_stdio_mcp(root)
+    checks.append(("live MCP tools", tools_ok, tools_detail))
     quality_path = root / "translate-native" / "scripts" / "language_quality.py"
     spec = importlib.util.spec_from_file_location("blun_doctor_quality", quality_path)
     assert spec and spec.loader
