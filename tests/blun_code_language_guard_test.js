@@ -306,6 +306,8 @@ const rewriteGrants = new Set();
 const responseGrants = new Map();
 let responseGrantCounter = 0;
 let pauseNextResponseConsume = null;
+let pauseNextRegister = null;
+let pauseNextRetireReply = null;
 let failNextRetireMode = null; // "reject" | "disconnect" | null
 const server = net.createServer(socket => {
   let raw = "";
@@ -317,8 +319,18 @@ const server = net.createServer(socket => {
     records.push(request);
     let response;
     if (request.operation === "register_session_epoch") {
-      registeredEpochs.set(request.session_id, request.session_epoch);
-      response = { status: "PASS", registered: true };
+      const completeRegister = () => {
+        registeredEpochs.set(request.session_id, request.session_epoch);
+        socket.end(`${JSON.stringify({ status: "PASS", registered: true })}\n`);
+      };
+      if (pauseNextRegister) {
+        const hook = pauseNextRegister;
+        pauseNextRegister = null;
+        hook(completeRegister);
+        return;
+      }
+      completeRegister();
+      return;
     } else if (request.operation === "retire_session_epoch") {
       if (failNextRetireMode === "disconnect") {
         failNextRetireMode = null;
@@ -333,6 +345,12 @@ const server = net.createServer(socket => {
       const active = registeredEpochs.get(request.session_id) === request.session_epoch;
       if (active) registeredEpochs.set(request.session_id, `retired-${records.length}`);
       response = { status: active ? "PASS" : "BLOCK", retired: active };
+      if (pauseNextRetireReply) {
+        const hook = pauseNextRetireReply;
+        pauseNextRetireReply = null;
+        hook(() => socket.end(`${JSON.stringify(response)}\n`));
+        return;
+      }
     } else if (request.operation === "prepare_response_review") {
       const valid = registeredEpochs.get(request.session_id) === request.session_epoch
         && request.task_kind === "response" && Boolean(request.target_text);
@@ -580,6 +598,59 @@ server.listen(0, "127.0.0.1", async () => {
     );
     const finalConfirm = await guard.retireContext(rejectCtx);
     assert.equal(finalConfirm.retired, true);
+
+    // P2 registration-abort race test: early retire arrives BEFORE register_session_epoch
+    // (returns retired: false after register confirms) -> prepareContext MUST issue a fresh
+    // retire_session_epoch AFTER registration so the newly registered epoch does not stay active.
+    const regRaceCtx = guard.context({
+      messages: [{ role: "user", content: "Abbruch während Registrierung." }], meta: {}, channel: "desktop",
+    });
+    const retiresBeforeRegRace = records.filter(r => r.operation === "retire_session_epoch").length;
+    let releaseRegister = null;
+    const registerArrived = new Promise(resolve => {
+      pauseNextRegister = resume => {
+        releaseRegister = resume;
+        resolve();
+      };
+    });
+    let releaseEarlyRetireReply = null;
+    const earlyRetireProcessed = new Promise(resolve => {
+      pauseNextRetireReply = resume => {
+        releaseEarlyRetireReply = resume;
+        resolve();
+      };
+    });
+    const prepPromise = guard.prepareContext(regRaceCtx);
+    await registerArrived;
+    // Start abort while register_session_epoch is still paused before updating Guard state.
+    const earlyRetirePromise = guard.retireContext(regRaceCtx);
+    await earlyRetireProcessed;
+    // Now Guard processes register_session_epoch and replies { registered: true } while early retire's
+    // { retired: false } reply is still in flight back to the adapter.
+    releaseRegister();
+    await new Promise(resolve => setImmediate(resolve));
+    releaseEarlyRetireReply();
+    const earlyRetireResult = await earlyRetirePromise;
+    assert.equal(earlyRetireResult.retired, false);
+    assert.equal(earlyRetireResult.locallyBlocked, true);
+    await assert.rejects(() => prepPromise, error => error.code === "guard_unavailable");
+    assert.notEqual(
+      registeredEpochs.get(regRaceCtx.sessionId),
+      regRaceCtx.sessionEpoch,
+      "epoch registered just before abort must be retired on GuardService via a fresh retire call",
+    );
+    assert.equal(
+      records.filter(r => r.operation === "retire_session_epoch").length,
+      retiresBeforeRegRace + 2,
+      "must issue a fresh post-registration retire after the stale pre-registration retire returned false",
+    );
+    const confirmedAfterRegRace = await guard.retireContext(regRaceCtx);
+    assert.equal(confirmedAfterRegRace.retired, true);
+    assert.equal(
+      records.filter(r => r.operation === "retire_session_epoch").length,
+      retiresBeforeRegRace + 2,
+      "already confirmed retirement must not send a third redundant RPC",
+    );
 
     const rewriteBase = guard.context({
       messages: [{ role: "user", content: "Muokkaa teksti luontevammaksi." }],

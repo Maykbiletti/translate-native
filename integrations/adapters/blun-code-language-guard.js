@@ -543,10 +543,16 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     return guardContext;
   }
 
-  async function retireEpochOnGuard(guardContext, lifecycle, { bestEffort = false } = {}) {
+  async function retireEpochOnGuard(guardContext, lifecycle, { bestEffort = false, fresh = false } = {}) {
     if (lifecycle.retiredOnGuard) return true;
     if (!guardContext.endpoint || !guardContext.sessionId || !guardContext.sessionEpoch) {
       return false;
+    }
+    if (fresh && lifecycle.retireInFlight) {
+      try {
+        await lifecycle.retireInFlight;
+      } catch {}
+      if (lifecycle.retiredOnGuard) return true;
     }
     if (!lifecycle.retireInFlight) {
       const request = (async () => {
@@ -602,7 +608,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
           throw new LanguageGuardBlocked("response session could not be registered", "guard_unavailable");
         }
         if (lifecycle && lifecycle.state !== "active") {
-          await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+          await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true, fresh: true });
           throw new LanguageGuardBlocked("response session was aborted during preparation", "guard_unavailable");
         }
         const prepared = { ...guardContext, sessionEpochRegistered: true };
@@ -695,7 +701,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
         throw new LanguageGuardBlocked("response session could not be registered", "guard_unavailable");
       }
       if (lifecycle && lifecycle.state !== "active") {
-        await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+        await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true, fresh: true });
         throw new LanguageGuardBlocked("response session was aborted during review preparation", "guard_unavailable");
       }
       prepared = await callGuardService(
@@ -703,7 +709,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       );
     }
     if (lifecycle && lifecycle.state !== "active") {
-      await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+      await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true, fresh: true });
       throw new LanguageGuardBlocked("response session was aborted during review preparation", "guard_unavailable");
     }
     if (prepared?.status !== "PASS" || typeof prepared.review_context_token !== "string"
