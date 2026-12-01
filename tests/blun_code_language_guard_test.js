@@ -303,6 +303,8 @@ if (process.platform !== "win32") {
 
 const registeredEpochs = new Map();
 const rewriteGrants = new Set();
+const responseGrants = new Map();
+let responseGrantCounter = 0;
 const server = net.createServer(socket => {
   let raw = "";
   socket.setEncoding("utf8");
@@ -315,6 +317,15 @@ const server = net.createServer(socket => {
     if (request.operation === "register_session_epoch") {
       registeredEpochs.set(request.session_id, request.session_epoch);
       response = { status: "PASS", registered: true };
+    } else if (request.operation === "prepare_response_review") {
+      const valid = registeredEpochs.get(request.session_id) === request.session_epoch
+        && request.task_kind === "response" && Boolean(request.target_text);
+      response = {
+        status: valid ? "PASS" : "BLOCK",
+        ...(valid
+          ? { review_context_token: "fixture-response-review-context", expires_in: 180 }
+          : { error: "session epoch is not current" }),
+      };
     } else if (request.operation === "prepare_rewrite_context") {
       const valid = registeredEpochs.get(request.session_id) === request.session_epoch
         && request.profile_id === "native-fi-general-v1";
@@ -332,6 +343,35 @@ const server = net.createServer(socket => {
         && request.profile_id === "native-fi-general-v1"
         && request.request_id === "document-42-revision-1";
       response = { valid, version: "6.3.0" };
+    } else if (request.operation === "authorize_delivery" && request.task_kind === "response") {
+      const valid = request.release_token === "valid"
+        && registeredEpochs.get(request.session_id) === request.session_epoch
+        && Boolean(request.agent_id) && Boolean(request.channel);
+      if (valid) {
+        const grant = `blun-response-grant-${++responseGrantCounter}`;
+        responseGrants.set(grant, {
+          target_text: request.target_text,
+          session_id: request.session_id,
+          session_epoch: request.session_epoch,
+          agent_id: request.agent_id,
+          channel: request.channel,
+        });
+        response = { valid: true, status: "PASS", delivery_grant: grant, expires_in: 600 };
+      } else {
+        response = { valid: false, status: "BLOCK", checks: { response_context_current: false } };
+      }
+    } else if (request.operation === "consume_delivery" && request.task_kind === "response") {
+      const expected = responseGrants.get(request.delivery_grant);
+      const valid = Boolean(expected)
+        && expected.target_text === request.target_text
+        && expected.session_id === request.session_id
+        && expected.session_epoch === request.session_epoch
+        && expected.agent_id === request.agent_id
+        && expected.channel === request.channel;
+      if (expected) responseGrants.delete(request.delivery_grant);
+      response = { valid, status: valid ? "PASS" : "BLOCK", version: "6.3.0" };
+    } else if (request.operation === "verify" && request.task_kind === "response") {
+      response = { valid: false, status: "BLOCK", checks: { response_delivery_authorization_required: false } };
     } else {
       response = { valid: request.release_token === "valid", version: "6.3.0" };
     }
@@ -397,19 +437,26 @@ server.listen(0, "127.0.0.1", async () => {
     buffered({ type: "tool-start", name: "release_response" });
     assert.deepEqual(events, [{ type: "tool-start", name: "release_response" }]);
 
+    const preparedResponseContext = await guard.prepareContext(context);
+    const preparedReview = await guard.prepareResponseReview(
+      preparedResponseContext,
+      "Natürlich ist das möglich.",
+    );
+    assert.equal(preparedReview.reviewContextToken, "fixture-response-review-context");
     const released = await guard.releaseResult({
       answer: JSON.stringify({ target_text: "Natürlich ist das möglich.", release_token: "valid" }),
-    }, context, event => events.push(event));
+    }, preparedResponseContext, event => events.push(event));
     assert.equal(released.answer, "Natürlich ist das möglich.");
     assert.equal(released.languageGuardVerified, true);
     assert.equal(released.languageGuard.languageSource, "config.language");
+    assert.deepEqual(records.slice(-2).map(request => request.operation), ["authorize_delivery", "consume_delivery"]);
     assert.equal(records.at(-1).task_kind, "response");
     assert.equal(records.at(-1).service_token, "service-token-with-at-least-32-characters");
     assert.ok(!JSON.stringify(events).includes("secret draft"));
 
     await assert.rejects(() => guard.releaseResult(
       { answer: JSON.stringify({ target_text: "Manipuliert", release_token: "wrong" }) },
-      context,
+      preparedResponseContext,
       () => assert.fail("blocked text must not emit"),
     ));
 

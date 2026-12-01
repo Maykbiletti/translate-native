@@ -196,10 +196,254 @@ for (const toggle of [false, true]) {
   assert.throws(() => g.context({
     messages: [], meta: { languageGuardTaskKind: 'translation', languageGuardSourceText: 'Launch copy', languageGuardLanguage: 'de-DE', languageGuardContentType: 'marketing' },
   }), /guard connection attempted/);
+  // Explicit publication operations (publish & publication) stay protected in BOTH switch positions.
+  for (const pubOp of ['publish', 'publication']) {
+    assert.throws(() => g.context({
+      messages: [], meta: { languageGuardTaskKind: 'response', languageGuardOperation: pubOp, languageGuardLanguage: 'de-DE' },
+    }), e => e.code === 'mode_confusion');
+    assert.throws(() => g.context({
+      messages: [], meta: { languageGuardOperation: pubOp, languageGuardLanguage: 'de-DE' },
+    }), e => e.code === 'invalid_host_context');
+    assert.throws(() => g.context({
+      messages: [], meta: { languageGuardOperation: pubOp, languageGuardSourceText: 'Release announcement.', languageGuardLanguage: 'de-DE', languageGuardContentType: 'marketing' },
+    }), /guard connection attempted/);
+    assert.throws(() => g.context({
+      messages: [], meta: {
+        languageGuardTaskKind: 'rewrite',
+        languageGuardOperation: pubOp,
+        languageGuardSourceText: 'On tärkeää huomata, että teksti on selkeä.',
+        languageGuardLanguage: 'fi-FI',
+        languageGuardProfileId: 'native-fi-general-v1',
+        languageGuardRequestId: `pub-${pubOp}-${toggle}`,
+        languageGuardSessionId: 'pub-session',
+        languageGuardSessionEpoch: 'a'.repeat(64),
+        languageGuardContentType: 'marketing',
+      },
+    }), /guard connection attempted/);
+  }
 }
 '''
         result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required")
+    def test_king_adapter_response_review_end_to_end_with_real_guard_service(self):
+        import hashlib
+        import importlib.util
+        import tempfile
+        import threading
+
+        service_path = ROOT / "integrations" / "guard_service.py"
+        spec = importlib.util.spec_from_file_location("blun_conv_scope_guard_service", service_path)
+        assert spec and spec.loader
+        service_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = service_module
+        spec.loader.exec_module(service_module)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            service_token = "king-e2e-service-token-at-least-32-chars"
+            token_path = root / "service.token"
+            token_path.write_text(service_token + "\n", encoding="ascii")
+            token_path.chmod(0o600)
+
+            class FixtureReviewer:
+                def __init__(self) -> None:
+                    self.calls: list[tuple[str, str, str]] = []
+
+                def review(self, target, locale, content_type, **_identity):
+                    self.calls.append((target, locale, content_type))
+                    return {"evidence_sha256": hashlib.sha256(
+                        f"fixture-review\0{target}\0{locale}\0{content_type}".encode("utf-8")
+                    ).hexdigest()}
+
+            reviewer = FixtureReviewer()
+            service = service_module.GuardService(
+                root / "signing.key",
+                root / "audit.jsonl",
+                service_token,
+                response_reviewer=reviewer,
+            )
+            server = service_module._ThreadingTCPServer(
+                ("127.0.0.1", 0), service_module._RequestHandler
+            )
+            server.guard_service = service
+            server.socket_path = None
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                endpoint = f"tcp:127.0.0.1:{server.server_address[1]}"
+                script = r"""
+const assert = require("node:assert/strict");
+const { callGuardService } = require("./integrations/adapters/node-language-guard");
+const { createBlunLanguageGuard } = require("./integrations/adapters/blun-code-language-guard");
+
+const [endpoint, tokenFile] = process.argv.slice(1);
+const store = {
+  getAllInternal() {
+    return [{ id: "guard-id", name: "blun-language-guard", enabled: true }];
+  },
+  getSecrets() {
+    return {
+      BLUN_LANGUAGE_GUARD_SERVICE_ENDPOINT: endpoint,
+      BLUN_LANGUAGE_GUARD_SERVICE_TOKEN_FILE: tokenFile,
+    };
+  },
+};
+
+(async () => {
+  const targetA = "Natürlich ist das möglich. Die Prüfung lief über den isolierten Guard.";
+  const targetB = "Ja, der Umgebungsschalter aktiviert die Sitzungsprüfung sauber.";
+
+  // 1. Host config switch ON with default turn-scoped session & epoch.
+  const configOnGuard = createBlunLanguageGuard({
+    store,
+    getConfig: () => ({ language: "de-DE", languageGuardResponseReview: true }),
+    environment: {},
+  });
+  const baseCtx = configOnGuard.context({
+    messages: [{ role: "user", content: "Klappt das?" }],
+    meta: { agentName: "king-agent" },
+    channel: "desktop",
+  });
+  assert.equal(baseCtx.required, true);
+  assert.equal(baseCtx.route.taskKind, "response");
+  const preparedCtx = await configOnGuard.prepareContext(baseCtx);
+  const reviewCtx = await configOnGuard.prepareResponseReview(preparedCtx, targetA);
+  const releasedA = await callGuardService(endpoint, {
+    operation: "release",
+    task_kind: "response",
+    target_text: targetA,
+    language: "de-DE",
+    content_type: "prose",
+    agent_id: preparedCtx.agentId,
+    channel: preparedCtx.channel,
+    review_context_token: reviewCtx.reviewContextToken,
+  }, { serviceToken: preparedCtx.serviceToken });
+  assert.equal(releasedA.release_allowed, true);
+  const emittedA = [];
+  const deliveredA = await configOnGuard.releaseResult(
+    { answer: JSON.stringify({ target_text: targetA, release_token: releasedA.release_token }) },
+    preparedCtx,
+    event => emittedA.push(event),
+  );
+  assert.equal(deliveredA.answer, targetA);
+  assert.equal(deliveredA.languageGuardVerified, true);
+  assert.deepEqual(emittedA.map(e => e.type), ["text-delta", "done"]);
+  assert.equal(emittedA[1].answer, targetA);
+
+  // Tampered output must be rejected without emitting.
+  await assert.rejects(
+    () => configOnGuard.releaseResult(
+      { answer: JSON.stringify({ target_text: targetA + " manipuliert", release_token: releasedA.release_token }) },
+      preparedCtx,
+      () => assert.fail("tampered text must not emit"),
+    ),
+    error => error.code === "receipt_rejected",
+  );
+
+  // Retired session epoch must block delivery even with a previously signed token.
+  const retired = await callGuardService(endpoint, {
+    operation: "retire_session_epoch",
+    session_id: preparedCtx.sessionId,
+    session_epoch: preparedCtx.sessionEpoch,
+  }, { serviceToken: preparedCtx.serviceToken });
+  assert.equal(retired.retired, true);
+  await assert.rejects(
+    () => configOnGuard.releaseResult(
+      { answer: JSON.stringify({ target_text: targetA, release_token: releasedA.release_token }) },
+      preparedCtx,
+      () => assert.fail("retired epoch must not emit"),
+    ),
+    error => error.code === "receipt_rejected",
+  );
+
+  // 2. Host environment switch ON with explicit host sessionId + sessionEpoch.
+  const envOnGuard = createBlunLanguageGuard({
+    store,
+    getConfig: () => ({ language: "de-DE" }),
+    environment: { BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW: "1" },
+  });
+  const hostEpoch = "b".repeat(64);
+  const envCtx = envOnGuard.context({
+    messages: [{ role: "user", content: "Status?" }],
+    meta: { sessionId: "king-host-session", languageGuardSessionEpoch: hostEpoch, agentName: "king-agent" },
+    channel: "telegram",
+  });
+  assert.equal(envCtx.required, true);
+  const reviewCtxB = await envOnGuard.prepareResponseReview(envCtx, targetB);
+  const releasedB = await callGuardService(endpoint, {
+    operation: "release",
+    task_kind: "response",
+    target_text: targetB,
+    language: "de-DE",
+    content_type: "prose",
+    agent_id: envCtx.agentId,
+    channel: envCtx.channel,
+    review_context_token: reviewCtxB.reviewContextToken,
+  }, { serviceToken: envCtx.serviceToken });
+  assert.equal(releasedB.release_allowed, true);
+  const deliveredB = await envOnGuard.releaseResult(
+    { answer: JSON.stringify({ target_text: targetB, release_token: releasedB.release_token }) },
+    envCtx,
+  );
+  assert.equal(deliveredB.answer, targetB);
+  assert.equal(deliveredB.languageGuardVerified, true);
+
+  // 3. Switching back OFF via host config overrides env=1 while keeping publish/publication fail-closed.
+  const switchedOffGuard = createBlunLanguageGuard({
+    store,
+    getConfig: () => ({ language: "de-DE", languageGuardResponseReview: false }),
+    environment: { BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW: "1" },
+  });
+  const offCtx = switchedOffGuard.context({
+    messages: [{ role: "user", content: "Kurzantwort" }],
+    channel: "desktop",
+  });
+  assert.equal(offCtx.required, false);
+  const plain = { answer: "Ungeprüfte Standardantwort." };
+  assert.equal(await switchedOffGuard.releaseResult(plain, offCtx), plain);
+  assert.throws(() => switchedOffGuard.context({
+    messages: [], meta: { languageGuardTaskKind: "response", languageGuardOperation: "publish", languageGuardLanguage: "de-DE" },
+  }), error => error.code === "mode_confusion");
+  assert.throws(() => switchedOffGuard.context({
+    messages: [], meta: { languageGuardTaskKind: "response", languageGuardOperation: "publication", languageGuardLanguage: "de-DE" },
+  }), error => error.code === "mode_confusion");
+
+  process.stdout.write(JSON.stringify({ ok: true, tokenA: releasedA.release_token, tokenB: releasedB.release_token }));
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""
+                result = subprocess.run(
+                    ["node", "-e", script, endpoint, str(token_path)],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=20,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(len(reviewer.calls), 2)
+                records = [
+                    json.loads(line)
+                    for line in (root / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+                ]
+                events = [record["event"] for record in records]
+                self.assertIn("authorize-delivery", events)
+                self.assertIn("consume-delivery", events)
+                self.assertNotIn("verify", events)
+                raw_audit = json.dumps(records, ensure_ascii=False)
+                self.assertNotIn("Natürlich ist das möglich.", raw_audit)
+                self.assertNotIn(payload["tokenA"], raw_audit)
+                self.assertNotIn(payload["tokenB"], raw_audit)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
 
     @unittest.skipUnless(shutil.which("node"), "Node required")
     def test_claude_hook_denies_release_response_when_disabled_and_honors_bidirectional_env(self):

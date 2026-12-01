@@ -31,6 +31,19 @@ assert.throws(() => routeHostContext({ task_kind: "rewrite", source_text: "Origi
 assert.throws(() => routeHostContext({ task_kind: "translation", operation: "rewrite", source_text: "Original", target_language: "de-DE" }), LanguageGuardBlocked);
 assert.throws(() => routeHostContext({ task_kind: "response", source_text: "Hello", response_language: "de-DE" }), LanguageGuardBlocked);
 assert.throws(() => routeHostContext({ task_kind: "translation", operation: "chat", source_text: "Hello", target_language: "sv-SE" }), LanguageGuardBlocked);
+for (const pubOp of ["publish", "publication"]) {
+  assert.equal(routeHostContext({
+    operation: pubOp, source_text: "Launch copy", target_language: "de-DE", content_type: "marketing",
+  }).taskKind, "translation");
+  assert.equal(routeHostContext({
+    task_kind: "rewrite", operation: pubOp, source_text: "On tärkeää huomata, että teksti on selkeä.",
+    language: "fi-FI", profile_id: "native-fi-general-v1", request_id: `pub-${pubOp}`,
+    session_id: "pub-session", session_epoch: "a".repeat(64), content_type: "marketing",
+  }).taskKind, "rewrite");
+  assert.throws(() => routeHostContext({ operation: pubOp, target_language: "de-DE" }), error => error.code === "invalid_host_context");
+  assert.throws(() => routeHostContext({ task_kind: "response", operation: pubOp, response_language: "de-DE" }), error => error.code === "mode_confusion");
+}
+assert.throws(() => routeHostContext({ task_kind: "response", operation: "unknown-op", response_language: "de-DE" }), error => error.code === "invalid_host_context");
 assert.throws(() => routeHostContext({ response_language: "auto" }), LanguageGuardBlocked);
 assert.throws(() => parseAgentEnvelope("raw answer"), LanguageGuardBlocked);
 assert.throws(() => parseAgentEnvelope(JSON.stringify({ target_text: "Hej", release_token: "x", language: "sv-SE" })), LanguageGuardBlocked);
@@ -43,6 +56,9 @@ let grantCounter = 0;
 
 function decisionFor(request) {
   if (request.operation === "verify") {
+    if (request.task_kind === "response") {
+      return { valid: false, status: "BLOCK", checks: { response_delivery_authorization_required: false } };
+    }
     const valid = request.release_token === "valid-token";
     return { valid, checks: { target: valid, language: ["sv-SE", "de-DE"].includes(request.language) } };
   }
@@ -137,13 +153,24 @@ async function main() {
       rawEnvelope: JSON.stringify({ target_text: "Natürlich ist das möglich.", release_token: "valid-token" }),
       hostContext: { operation: "chat", response_language: "de-DE" },
       endpoint,
+      sessionId: "synthetic-session",
+      sessionEpoch: SESSION_EPOCH,
       agentId: "synthetic-agent",
       channel: "desktop",
     });
     assert.equal(verified.text, "Natürlich ist das möglich.");
     assert.equal(verified.candidate.sha256, exactUtf8Hash(verified.text));
     assert.equal(Object.isFrozen(verified.candidate), true);
+    assert.deepEqual(requests.slice(-2).map(request => request.operation), ["authorize_delivery", "consume_delivery"]);
     assert.equal(requests.at(-1).task_kind, "response");
+
+    await assert.rejects(() => verifyForDelivery({
+      rawEnvelope: JSON.stringify({ target_text: "Natürlich ist das möglich.", release_token: "valid-token" }),
+      hostContext: { operation: "chat", response_language: "de-DE" },
+      endpoint,
+      agentId: "synthetic-agent",
+      channel: "desktop",
+    }), error => error instanceof LanguageGuardBlocked && error.code === "invalid_host_context");
 
     const rewritten = await verifyForDelivery({
       rawEnvelope: JSON.stringify({ target_text: "Teksti on selkeä.", release_token: "valid-token" }),

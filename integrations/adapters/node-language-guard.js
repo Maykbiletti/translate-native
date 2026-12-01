@@ -10,9 +10,13 @@ const TRANSLATION_OPERATIONS = new Set([
   "translate", "translation", "localize", "localization", "transcreate",
   "translation-review", "translation-proofread", "i18n", "l10n",
 ]);
+const PUBLICATION_OPERATIONS = new Set(["publish", "publication"]);
 const RESPONSE_OPERATIONS = new Set(["respond", "response", "chat", "answer", "compose"]);
 const REWRITE_OPERATIONS = new Set([
   "rewrite", "revise", "revision", "proofread", "proofreading", "naturalize", "same-language-edit",
+]);
+const KNOWN_OPERATIONS = new Set([
+  ...TRANSLATION_OPERATIONS, ...PUBLICATION_OPERATIONS, ...RESPONSE_OPERATIONS, ...REWRITE_OPERATIONS,
 ]);
 const REWRITE_CONTENT_TYPES = new Set([
   "prose", "headline", "cta", "marketing", "ui", "documentation", "seo", "legal",
@@ -52,7 +56,12 @@ function routeHostContext(context = {}) {
   if (!new Set(["prose", "title", "meta_description", "ui", ...REWRITE_CONTENT_TYPES]).has(contentType)) {
     throw new LanguageGuardBlocked("invalid content_type", "invalid_host_context");
   }
-  const translationEvidence = Boolean(sourceText.trim()) || TRANSLATION_OPERATIONS.has(operation);
+  if (operation && !KNOWN_OPERATIONS.has(operation)) {
+    throw new LanguageGuardBlocked("unknown host operation", "invalid_host_context");
+  }
+  const translationEvidence = Boolean(sourceText.trim())
+    || TRANSLATION_OPERATIONS.has(operation)
+    || PUBLICATION_OPERATIONS.has(operation);
   let taskKind;
   if (explicit) {
     if (!new Set(["response", "translation", "rewrite"]).has(explicit)) {
@@ -72,6 +81,9 @@ function routeHostContext(context = {}) {
   }
   if (taskKind === "response" && TRANSLATION_OPERATIONS.has(operation)) {
     throw new LanguageGuardBlocked("translation operation cannot be downgraded to response", "mode_confusion");
+  }
+  if (taskKind === "response" && PUBLICATION_OPERATIONS.has(operation)) {
+    throw new LanguageGuardBlocked("publication operation cannot be downgraded to response", "mode_confusion");
   }
   if (taskKind === "translation" && RESPONSE_OPERATIONS.has(operation)) {
     throw new LanguageGuardBlocked("response operation conflicts with translation source", "mode_confusion");
@@ -230,9 +242,35 @@ function rejectionDetail(result) {
   return failedChecks.length ? ` (failed checks: ${failedChecks.join(", ")})` : "";
 }
 
-async function verifyForDelivery({ rawEnvelope, hostContext, endpoint, serviceToken = "", agentId = "", channel = "" }) {
+async function verifyForDelivery({
+  rawEnvelope, hostContext, endpoint, serviceToken = "",
+  agentId = "", channel = "", sessionId = "", sessionEpoch = "",
+}) {
   const envelope = parseAgentEnvelope(rawEnvelope);
   const route = routeHostContext(hostContext);
+  if (route.taskKind === "response") {
+    const authorization = await authorizeForDelivery({
+      rawEnvelope,
+      hostContext,
+      endpoint,
+      serviceToken,
+      sessionId: sessionId || route.sessionId,
+      sessionEpoch,
+      agentId,
+      channel,
+    });
+    const verification = await consumeAuthorizedDelivery({
+      authorization,
+      endpoint,
+      serviceToken,
+    });
+    return {
+      text: authorization.candidate.text,
+      candidate: authorization.candidate,
+      route: authorization.route,
+      verification,
+    };
+  }
   const candidate = bindCandidate(envelope.target_text);
   const request = {
     operation: "verify",

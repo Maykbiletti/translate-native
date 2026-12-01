@@ -17,9 +17,14 @@ TRANSLATION_OPERATIONS = {
     "translate", "translation", "localize", "localization", "transcreate",
     "translation-review", "translation-proofread", "i18n", "l10n",
 }
+PUBLICATION_OPERATIONS = {"publish", "publication"}
 RESPONSE_OPERATIONS = {"respond", "response", "chat", "answer", "compose"}
 REWRITE_OPERATIONS = {"rewrite", "revise", "revision", "proofread", "proofreading",
                       "naturalize", "same-language-edit"}
+KNOWN_OPERATIONS = (
+    TRANSLATION_OPERATIONS | PUBLICATION_OPERATIONS
+    | RESPONSE_OPERATIONS | REWRITE_OPERATIONS
+)
 REWRITE_CONTENT_TYPES = {"prose", "headline", "cta", "marketing", "ui",
                          "documentation", "seo", "legal"}
 
@@ -61,7 +66,14 @@ def route_host_context(context: dict[str, Any]) -> Route:
                             | REWRITE_CONTENT_TYPES):
         raise RoutingBlocked("invalid content_type")
 
-    translation_evidence = bool(source.strip()) or operation in TRANSLATION_OPERATIONS
+    if operation and operation not in KNOWN_OPERATIONS:
+        raise RoutingBlocked("unknown host operation")
+
+    translation_evidence = (
+        bool(source.strip())
+        or operation in TRANSLATION_OPERATIONS
+        or operation in PUBLICATION_OPERATIONS
+    )
     if explicit:
         if explicit not in {"response", "translation", "rewrite"}:
             raise RoutingBlocked("invalid task_kind")
@@ -85,6 +97,8 @@ def route_host_context(context: dict[str, Any]) -> Route:
         raise RoutingBlocked("source_text cannot be downgraded to response")
     if task_kind == "response" and operation in TRANSLATION_OPERATIONS:
         raise RoutingBlocked("translation operation cannot be downgraded to response")
+    if task_kind == "response" and operation in PUBLICATION_OPERATIONS:
+        raise RoutingBlocked("publication operation cannot be downgraded to response")
     if task_kind == "translation" and operation in RESPONSE_OPERATIONS:
         raise RoutingBlocked("response operation conflicts with translation source")
     if task_kind == "rewrite":

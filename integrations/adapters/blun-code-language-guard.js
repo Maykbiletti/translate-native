@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -13,6 +14,11 @@ const {
 const SERVER_NAME = "blun-language-guard";
 const MAX_SERVICE_TOKEN_BYTES = 64 * 1024;
 const MAX_BLUN_MCP_CONFIG_BYTES = 1024 * 1024;
+const SESSION_EPOCH = /^[0-9a-f]{64}$/;
+const RESPONSE_OPERATIONS = new Set(["respond", "response", "chat", "answer", "compose"]);
+const REWRITE_OPERATIONS = new Set([
+  "rewrite", "revise", "revision", "proofread", "proofreading", "naturalize", "same-language-edit",
+]);
 
 function protectedFileIdentity(stats) {
   return {
@@ -412,24 +418,44 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     const prompt = String(messages?.[messages.length - 1]?.content || "");
     const config = getConfig?.() || {};
     const languageResolution = resolveLanguage(meta, config);
+    const rawSessionId = meta.languageGuardSessionId !== undefined
+      ? meta.languageGuardSessionId : meta.sessionId;
+    if (rawSessionId !== undefined && rawSessionId !== null && typeof rawSessionId !== "string") {
+      throw new LanguageGuardBlocked("session_id must be a string", "invalid_host_context");
+    }
+    const suppliedSessionId = typeof rawSessionId === "string" ? rawSessionId.trim() : "";
+    const rawSessionEpoch = meta.languageGuardSessionEpoch;
+    if (rawSessionEpoch !== undefined && rawSessionEpoch !== null && typeof rawSessionEpoch !== "string") {
+      throw new LanguageGuardBlocked("session_epoch must be a string", "invalid_host_context");
+    }
+    const suppliedSessionEpoch = typeof rawSessionEpoch === "string" ? rawSessionEpoch.trim() : "";
+    if (suppliedSessionEpoch && !SESSION_EPOCH.test(suppliedSessionEpoch)) {
+      throw new LanguageGuardBlocked(
+        "session_epoch must be 64 lowercase hexadecimal characters",
+        "invalid_host_context",
+      );
+    }
+    const taskKindRaw = typeof meta.languageGuardTaskKind === "string"
+      ? meta.languageGuardTaskKind.trim().toLowerCase() : "";
     const operation = typeof meta.languageGuardOperation === "string"
       ? meta.languageGuardOperation.trim().toLowerCase() : "";
-    const publication = meta.languageGuardTaskKind === "translation"
-      || meta.languageGuardTaskKind === "rewrite"
-      || Boolean(meta.languageGuardSourceText)
-      || [
-        "translate", "translation", "localize", "localization", "transcreate",
-        "translation-review", "translation-proofread", "i18n", "l10n",
-        "rewrite", "revise", "revision", "proofread", "proofreading",
-        "naturalize", "same-language-edit",
-      ].includes(operation);
+    const ordinaryResponseCandidate = (
+      meta.languageGuardTaskKind === undefined || meta.languageGuardTaskKind === null
+      || (typeof meta.languageGuardTaskKind === "string"
+        && (taskKindRaw === "" || taskKindRaw === "response"))
+    )
+      && (meta.languageGuardSourceText === undefined || meta.languageGuardSourceText === null
+        || (typeof meta.languageGuardSourceText === "string" && !meta.languageGuardSourceText.trim()))
+      && (meta.languageGuardOperation === undefined || meta.languageGuardOperation === null
+        || (typeof meta.languageGuardOperation === "string"
+          && (operation === "" || RESPONSE_OPERATIONS.has(operation))));
     const explicitReview = resolveResponseReviewEnabled(config, environment);
     const suppliedLanguage = languageResolution.language;
-    const language = !publication && !explicitReview
+    const language = ordinaryResponseCandidate && !explicitReview
       && (!/^(?:[A-Za-z]{2,8}|x)(?:-[A-Za-z0-9]{1,8})*$/.test(suppliedLanguage)
         || ["auto", "all"].includes(suppliedLanguage.toLowerCase()))
       ? "und" : suppliedLanguage;
-    const rewriteRequested = String(meta.languageGuardTaskKind || "").trim().toLowerCase() === "rewrite";
+    const rewriteRequested = taskKindRaw === "rewrite" || REWRITE_OPERATIONS.has(operation);
     const route = routeHostContext({
       // Keep host evidence and types intact. The shared router infers a
       // translation from source text and rejects an explicit downgrade.
@@ -450,6 +476,21 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     const required = route.taskKind !== "response" || explicitReview;
     const connection = required ? resolveGuardConnection({ store, environment })
       : { endpoint: "", serviceToken: "" };
+    const sessionId = route.taskKind === "rewrite"
+      ? route.sessionId
+      : (route.taskKind === "response" && required)
+        ? (suppliedSessionId || `blun-code-turn-${crypto.randomBytes(16).toString("hex")}`)
+        : suppliedSessionId;
+    const sessionEpoch = route.taskKind === "rewrite"
+      ? route.sessionEpoch
+      : (route.taskKind === "response" && required)
+        ? (suppliedSessionEpoch || crypto.randomBytes(32).toString("hex"))
+        : suppliedSessionEpoch;
+    const sessionEpochSource = route.taskKind === "rewrite"
+      ? "host"
+      : (route.taskKind === "response" && required)
+        ? (suppliedSessionEpoch ? "host" : "generated")
+        : (suppliedSessionEpoch ? "host" : "");
     return {
       required,
       hostContext: {
@@ -472,6 +513,9 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       serviceToken: connection.serviceToken,
       agentId: String(meta.agentName || meta.agentId || "blun-code"),
       channel: String(channel || "desktop"),
+      sessionId,
+      sessionEpoch,
+      sessionEpochSource,
       prompt,
       route,
       languageSource: languageResolution.source,
@@ -479,6 +523,25 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
   }
 
   async function prepareContext(guardContext) {
+    if (guardContext?.required === false) return guardContext;
+    if (guardContext?.route?.taskKind === "response") {
+      if (guardContext.sessionEpochSource === "generated" && !guardContext.sessionEpochRegistered) {
+        const registered = await callGuardService(
+          guardContext.endpoint,
+          {
+            operation: "register_session_epoch",
+            session_id: guardContext.sessionId,
+            session_epoch: guardContext.sessionEpoch,
+          },
+          { serviceToken: guardContext.serviceToken },
+        );
+        if (registered?.registered !== true) {
+          throw new LanguageGuardBlocked("response session could not be registered", "guard_unavailable");
+        }
+        return { ...guardContext, sessionEpochRegistered: true };
+      }
+      return guardContext;
+    }
     if (guardContext?.route?.taskKind !== "rewrite") return guardContext;
     const request = {
       operation: "prepare_rewrite_context",
@@ -518,6 +581,55 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       hostContext: { ...guardContext.hostContext,
         rewrite_context_token: prepared.rewrite_context_token },
       rewriteContextToken: prepared.rewrite_context_token,
+    };
+  }
+
+  async function prepareResponseReview(guardContext, candidate) {
+    if (!guardContext || guardContext.required !== true || guardContext?.route?.taskKind !== "response") {
+      throw new LanguageGuardBlocked("response review is not enabled for this host context", "invalid_host_context");
+    }
+    const targetText = typeof candidate === "string" ? candidate : candidate?.targetText;
+    if (typeof targetText !== "string" || !targetText.trim()) {
+      throw new LanguageGuardBlocked("target_text is required for response review", "invalid_host_context");
+    }
+    const request = {
+      operation: "prepare_response_review",
+      task_kind: "response",
+      target_text: targetText,
+      language: guardContext.route.language,
+      content_type: guardContext.route.contentType,
+      session_id: guardContext.sessionId,
+      session_epoch: guardContext.sessionEpoch,
+      agent_id: guardContext.agentId,
+      channel: guardContext.channel,
+    };
+    let prepared = await callGuardService(
+      guardContext.endpoint, request, { serviceToken: guardContext.serviceToken },
+    );
+    if (prepared?.status !== "PASS" && prepared?.error === "session epoch is not current") {
+      const registered = await callGuardService(
+        guardContext.endpoint,
+        {
+          operation: "register_session_epoch",
+          session_id: guardContext.sessionId,
+          session_epoch: guardContext.sessionEpoch,
+        },
+        { serviceToken: guardContext.serviceToken },
+      );
+      if (registered?.registered !== true) {
+        throw new LanguageGuardBlocked("response session could not be registered", "guard_unavailable");
+      }
+      prepared = await callGuardService(
+        guardContext.endpoint, request, { serviceToken: guardContext.serviceToken },
+      );
+    }
+    if (prepared?.status !== "PASS" || typeof prepared.review_context_token !== "string"
+        || !prepared.review_context_token) {
+      throw new LanguageGuardBlocked("trusted response review context was not issued", "guard_unavailable");
+    }
+    return {
+      reviewContextToken: prepared.review_context_token,
+      expiresIn: prepared.expires_in,
     };
   }
 
@@ -584,6 +696,8 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       serviceToken: guardContext.serviceToken,
       agentId: guardContext.agentId,
       channel: guardContext.channel,
+      sessionId: guardContext.sessionId,
+      sessionEpoch: guardContext.sessionEpoch,
     });
     if (typeof emit === "function") {
       emit({ type: "text-delta", delta: verified.text, languageGuardVerified: true });
@@ -609,6 +723,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     requiresRelease: guardContext => guardContext?.required === true,
     context,
     prepareContext,
+    prepareResponseReview,
     mandatoryInstruction,
     decorateMessages,
     bufferedEmitter,
