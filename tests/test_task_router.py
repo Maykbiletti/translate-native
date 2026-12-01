@@ -104,6 +104,40 @@ class TaskRouterTests(unittest.TestCase):
                 "target_language": "sv-SE",
             })
 
+    def test_publication_operations_stay_protected_and_cannot_downgrade_to_response(self) -> None:
+        for op in ("publish", "publication"):
+            with self.subTest(operation=op):
+                routed = MODULE.route_host_context({
+                    "operation": op,
+                    "source_text": "Launch announcement copy.",
+                    "target_language": "de-DE",
+                    "content_type": "marketing",
+                })
+                self.assertEqual(routed.task_kind, "translation")
+                self.assertEqual(routed.source_text, "Launch announcement copy.")
+
+                rewritten = MODULE.route_host_context({
+                    "task_kind": "rewrite",
+                    "operation": op,
+                    "source_text": "On tärkeää huomata, että teksti on selkeä.",
+                    "language": "fi-FI",
+                    "profile_id": "native-fi-general-v1",
+                    "request_id": "pub-doc-1",
+                    "session_id": "pub-session",
+                    "session_epoch": "a" * 64,
+                    "content_type": "marketing",
+                })
+                self.assertEqual(rewritten.task_kind, "rewrite")
+
+                for blocked_context in (
+                    {"operation": op, "target_language": "de-DE"},
+                    {"task_kind": "response", "operation": op, "response_language": "de-DE"},
+                    {"task_kind": "response", "operation": op, "source_text": "Original", "response_language": "de-DE"},
+                    {"task_kind": "response", "operation": "unknown-op", "response_language": "de-DE"},
+                ):
+                    with self.assertRaises(MODULE.RoutingBlocked):
+                        MODULE.route_host_context(blocked_context)
+
 
 if __name__ == "__main__":
     unittest.main()

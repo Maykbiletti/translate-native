@@ -584,9 +584,29 @@ def _run_agent(command: Sequence[str], timeout: float, max_bytes: int, policy: H
     return completed.stdout
 
 
+def resolve_response_review_enabled(
+    cli_flag: bool | None,
+    environment: dict[str, str] | os._Environ[str] | None = None,
+) -> bool:
+    """Resolve the host-only ordinary-response review switch in both directions."""
+    if cli_flag is not None:
+        return bool(cli_flag)
+    env = os.environ if environment is None else environment
+    return env.get("BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW", "").strip() == "1"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Deliver only language-guarded agent output")
-    parser.add_argument("--review-response", action="store_true", help="Explicitly request isolated review for a response")
+    parser.add_argument(
+        "--review-response",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Host-only toggle for isolated review of ordinary responses "
+            "(--review-response / --no-review-response; default: off unless "
+            "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1)."
+        ),
+    )
     parser.add_argument("--task-kind", required=True, choices=("response", "translation", "rewrite"))
     parser.add_argument("--language", required=True, help="Trusted exact BCP-47 language tag")
     parser.add_argument("--source-file", type=Path, help="Trusted complete source or rewrite original")
@@ -633,8 +653,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             channel=args.channel,
         )
         validate_policy(policy)
-        raw = _run_agent(args.command, args.timeout, args.max_bytes, policy, args.review_response)
-        if policy.task_kind == "response" and not args.review_response:
+        review_response = resolve_response_review_enabled(args.review_response)
+        raw = _run_agent(args.command, args.timeout, args.max_bytes, policy, review_response)
+        if policy.task_kind == "response" and not review_response:
             sys.stdout.write(raw)
             return 0
         envelope = parse_envelope(raw, args.max_bytes)

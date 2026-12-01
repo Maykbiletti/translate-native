@@ -47,7 +47,7 @@ class LanguageGuardMCPTests(unittest.TestCase):
         previous = MODULE.SERVICE_ENDPOINT
         MODULE.SERVICE_ENDPOINT = "unix:/guard.sock"
         try:
-            with mock.patch.object(
+            with mock.patch.dict(os.environ, {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}), mock.patch.object(
                 MODULE.SERVICE_CLIENT,
                 "call_guard_service",
                 return_value={"status": "PASS", "release_allowed": True, "release_token": "blg6.test"},
@@ -69,7 +69,7 @@ class LanguageGuardMCPTests(unittest.TestCase):
         previous = MODULE.SERVICE_ENDPOINT
         MODULE.SERVICE_ENDPOINT = "unix:/guard.sock"
         try:
-            with mock.patch.object(
+            with mock.patch.dict(os.environ, {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}), mock.patch.object(
                 MODULE.SERVICE_CLIENT,
                 "call_guard_service",
                 side_effect=MODULE.SERVICE_CLIENT.GuardServiceError("offline"),
@@ -98,11 +98,12 @@ class LanguageGuardMCPTests(unittest.TestCase):
             MODULE.SERVICE_ENDPOINT = "unix:/guard.sock"
             MODULE.SERVICE_TOKEN_FILE = str(linked)
             try:
-                report = MODULE.release_response({
-                    "target_text": "Natürlich bleibt der Dienst geschlossen.",
-                    "language": "de-DE",
-                    "attestations": {"nativeness": True, "orthography": True},
-                })
+                with mock.patch.dict(os.environ, {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}):
+                    report = MODULE.release_response({
+                        "target_text": "Natürlich bleibt der Dienst geschlossen.",
+                        "language": "de-DE",
+                        "attestations": {"nativeness": True, "orthography": True},
+                    })
             finally:
                 MODULE.SERVICE_ENDPOINT = previous_endpoint
                 MODULE.SERVICE_TOKEN_FILE = previous_file
@@ -734,24 +735,175 @@ class LanguageGuardMCPTests(unittest.TestCase):
         self.assertRegex(report["release_token"], r"^blg6\.")
 
     def test_mcp_lists_mandatory_release_tool(self) -> None:
-        response = MODULE.handle_message(
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        clean_env = {k: v for k, v in os.environ.items() if k != "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW"}
+        with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(
+            MODULE, "RESPONSE_REVIEW_OVERRIDE", None
+        ):
+            default_response = MODULE.handle_message(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            )
+            default_names = {tool["name"] for tool in default_response["result"]["tools"]}
+            self.assertEqual(
+                default_names,
+                {"validate_text", "release_translation", "verify_release_token", "rewrite_text"},
+            )
+        with mock.patch.dict(os.environ, {**clean_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}, clear=True), mock.patch.object(
+            MODULE, "RESPONSE_REVIEW_OVERRIDE", None
+        ):
+            enabled_response = MODULE.handle_message(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+            )
+            enabled_names = {tool["name"] for tool in enabled_response["result"]["tools"]}
+            self.assertEqual(
+                enabled_names,
+                {"validate_text", "release_response", "release_translation", "verify_release_token", "rewrite_text"},
+            )
+            release = next(
+                tool for tool in enabled_response["result"]["tools"]
+                if tool["name"] == "release_response"
+            )
+            self.assertIn("Optional host-enabled", release["description"])
+            self.assertNotIn(
+                "review_context_token", release["inputSchema"]["required"],
+            )
+            self.assertIn(
+                "review_context_token", release["inputSchema"]["properties"],
+            )
+
+    def test_response_review_default_off_and_bidirectional_host_cli_toggle(self) -> None:
+        probe = (
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n"
+            + json.dumps({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "release_response",
+                    "arguments": {"target_text": "Hallo Welt.", "language": "de-DE"},
+                },
+            }) + "\n"
         )
-        names = {tool["name"] for tool in response["result"]["tools"]}
-        self.assertEqual(
-            names,
-            {"validate_text", "release_response", "release_translation", "verify_release_token", "rewrite_text"},
+        base_env = {
+            k: v for k, v in os.environ.items()
+            if k not in {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW", "BLUN_LANGUAGE_GUARD_SERVICE_ENDPOINT"}
+        }
+        cases = (
+            ("default_off", [], {**base_env, "BLUN_LANGUAGE_GUARD_MANDATORY": "1"}, False),
+            ("env_explicit_off", [], {**base_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "0"}, False),
+            ("env_on", [], {**base_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}, True),
+            ("cli_on_overrides_env_off", ["--response-review", "on"], {**base_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "0"}, True),
+            ("cli_off_overrides_env_on", ["--response-review", "off"], {**base_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}, False),
         )
-        release = next(
-            tool for tool in response["result"]["tools"]
-            if tool["name"] == "release_response"
-        )
-        self.assertNotIn(
-            "review_context_token", release["inputSchema"]["required"],
-        )
-        self.assertIn(
-            "review_context_token", release["inputSchema"]["properties"],
-        )
+        for label, extra_args, env, expect_on in cases:
+            with self.subTest(label=label):
+                result = subprocess.run(
+                    [sys.executable, str(SERVER), "serve", *extra_args],
+                    input=probe,
+                    env=env,
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                responses = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+                init_instructions = responses[0]["result"]["instructions"]
+                tool_names = {tool["name"] for tool in responses[1]["result"]["tools"]}
+                call_payload = responses[2]["result"]["structuredContent"]
+                self.assertIn("release_translation", tool_names)
+                self.assertIn("rewrite_text", tool_names)
+                if expect_on:
+                    self.assertIn("release_response", tool_names)
+                    self.assertIn("Optional ordinary-response review is explicitly enabled", init_instructions)
+                    self.assertEqual(call_payload["reason"], "isolated-response-review-required")
+                else:
+                    self.assertNotIn("release_response", tool_names)
+                    self.assertIn("not reviewed by BLUN Language Guard by default", init_instructions)
+                    self.assertEqual(call_payload["status"], "BLOCK")
+                    self.assertFalse(call_payload["release_allowed"])
+                    self.assertEqual(call_payload["reason"], "response-review-disabled")
+
+    def test_model_arguments_cannot_toggle_response_review_or_pass_translation(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k != "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW"}
+        for env_value in ("0", "1"):
+            with self.subTest(env_value=env_value), mock.patch.dict(
+                os.environ, {**clean_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": env_value}, clear=True
+            ), mock.patch.object(MODULE, "RESPONSE_REVIEW_OVERRIDE", None), mock.patch.object(
+                MODULE, "SERVICE_ENDPOINT", "unix:/guard.sock"
+            ), mock.patch.object(
+                MODULE.SERVICE_CLIENT, "call_guard_service"
+            ) as service_call:
+                for bad_args, expected_reason in (
+                    (
+                        {"target_text": "Hallo.", "language": "de-DE", "enable_response_review": True},
+                        "response-invalid-arguments",
+                    ),
+                    (
+                        {"target_text": "Hallo.", "language": "de-DE", "response_review": False},
+                        "response-invalid-arguments",
+                    ),
+                    (
+                        {"source_text": "Hello world.", "target_text": "Hallo Welt.", "language": "de-DE"},
+                        "response-cannot-carry-source",
+                    ),
+                ):
+                    response = MODULE.handle_message({
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": {"name": "release_response", "arguments": bad_args},
+                    })
+                    payload = response["result"]["structuredContent"]
+                    self.assertEqual(payload["status"], "BLOCK")
+                    self.assertFalse(payload["release_allowed"])
+                    self.assertEqual(payload["reason"], expected_reason)
+                service_call.assert_not_called()
+
+    def test_translation_gate_stays_fail_closed_in_both_response_review_modes(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        MODULE.KEY_PATH = Path(temporary.name) / "signing.key"
+        clean_env = {k: v for k, v in os.environ.items() if k != "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW"}
+        for env_value in ("0", "1"):
+            with self.subTest(env_value=env_value), mock.patch.dict(
+                os.environ, {**clean_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": env_value}, clear=True
+            ), mock.patch.object(MODULE, "RESPONSE_REVIEW_OVERRIDE", None):
+                blocked = MODULE.handle_message({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "release_translation",
+                        "arguments": {
+                            "source_text": "Save your changes before leaving this page.",
+                            "target_text": "Save your changes before leaving this page.",
+                            "language": "de-DE",
+                            "attestations": self._attestations(),
+                        },
+                    },
+                })["result"]["structuredContent"]
+                self.assertEqual(blocked["status"], "BLOCK")
+                self.assertFalse(blocked["release_allowed"])
+
+                passed = MODULE.handle_message({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "release_translation",
+                        "arguments": {
+                            "source_text": "Save your changes before leaving this page.",
+                            "target_text": "Speichere deine Änderungen, bevor du diese Seite verlässt.",
+                            "language": "de-DE",
+                            "attestations": self._attestations(),
+                        },
+                    },
+                })["result"]["structuredContent"]
+                self.assertEqual(passed["status"], "PASS")
+                self.assertTrue(passed["release_allowed"])
+                self.assertRegex(passed["release_token"], r"^blg6\.")
 
 
 if __name__ == "__main__":

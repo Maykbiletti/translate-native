@@ -2910,6 +2910,57 @@ class InstallerTests(unittest.TestCase):
         )
         self.assertEqual(result["canary"], {"status": "PASS", "language": "sv-SE"})
 
+    def test_persistent_mcp_probe_accepts_default_translation_only_tools_without_release_response(self) -> None:
+        responses = [
+            (200, {"status": "ok", "isolated_key": True}),
+            (200, {"result": {"protocolVersion": "2025-06-18"}}),
+            (200, {"result": {"tools": [
+                {"name": "validate_text"},
+                {"name": "release_translation"},
+                {"name": "verify_release_token"},
+                {"name": "rewrite_text"},
+            ]}}),
+            (200, {"result": {"structuredContent": {
+                "status": "PASS", "release_allowed": True, "language": "sv-SE",
+            }}}),
+        ]
+        with mock.patch.object(INSTALLER, "_mcp_http_request", side_effect=responses):
+            result = INSTALLER.probe_mcp_http(timeout=0.1)
+        self.assertNotIn("release_response", result["tools"])
+        self.assertIn("release_translation", result["tools"])
+        self.assertEqual(result["canary"], {"status": "PASS", "language": "sv-SE"})
+
+    def test_doctor_live_mcp_probe_matches_configured_response_review_in_both_modes(self) -> None:
+        base_env = {k: v for k, v in os.environ.items() if k != "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW"}
+        for label, extra_env in (
+            ("default_unset", {}),
+            ("explicit_off", {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "0"}),
+            ("explicit_on", {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}),
+        ):
+            with self.subTest(label=label), mock.patch.dict(
+                os.environ, {**base_env, **extra_env}, clear=True
+            ):
+                ok, detail = INSTALLER._probe_live_stdio_mcp(ROOT)
+                self.assertTrue(ok, detail)
+                self.assertIn("blun-language-guard", detail)
+        # Mismatch between configured switch and reported tools must fail closed.
+        mismatch_stdout = (
+            INSTALLER.json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"instructions": "translate-native Never use release_response to bypass"}}) + "\n"
+            + INSTALLER.json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+                {"name": "validate_text"},
+                {"name": "release_translation"},
+                {"name": "verify_release_token"},
+                {"name": "rewrite_text"},
+                {"name": "release_response"},
+            ]}}) + "\n"
+        )
+        with mock.patch.dict(os.environ, {**base_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "0"}, clear=True), mock.patch.object(
+            INSTALLER.subprocess, "run",
+            return_value=INSTALLER.subprocess.CompletedProcess(["python"], 0, stdout=mismatch_stdout, stderr=""),
+        ):
+            ok, _detail = INSTALLER._probe_live_stdio_mcp(ROOT)
+            self.assertFalse(ok)
+
     def test_persistent_mcp_probe_blocks_when_tool_dispatch_is_broken(self) -> None:
         responses = [
             (200, {"status": "ok", "isolated_key": True}),

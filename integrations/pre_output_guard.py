@@ -115,7 +115,15 @@ def main() -> int:
             raise ValueError("translation receipts require source_text")
         if task_kind == "response" and source.strip():
             raise ValueError("response receipts cannot carry source_text")
-        if task_kind == "response" and os.environ.get("BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW") != "1":
+        operation = str(request.get("operation") or "").strip().casefold()
+        if task_kind == "response" and operation in {
+            "translate", "translation", "localize", "localization", "transcreate",
+            "translation-review", "translation-proofread", "i18n", "l10n",
+            "rewrite", "revise", "revision", "proofread", "proofreading",
+            "naturalize", "same-language-edit", "publish", "publication",
+        }:
+            raise ValueError("translation, localization, rewrite, or publication operations cannot use response mode")
+        if task_kind == "response" and os.environ.get("BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW", "").strip() != "1":
             print(json.dumps({"allow": True, "review_required": False}))
             return 0
         if task_kind == "rewrite":

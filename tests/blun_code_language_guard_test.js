@@ -303,6 +303,12 @@ if (process.platform !== "win32") {
 
 const registeredEpochs = new Map();
 const rewriteGrants = new Set();
+const responseGrants = new Map();
+let responseGrantCounter = 0;
+let pauseNextResponseConsume = null;
+let pauseNextRegister = null;
+let pauseNextRetireReply = null;
+let failNextRetireMode = null; // "reject" | "disconnect" | null
 const server = net.createServer(socket => {
   let raw = "";
   socket.setEncoding("utf8");
@@ -313,8 +319,47 @@ const server = net.createServer(socket => {
     records.push(request);
     let response;
     if (request.operation === "register_session_epoch") {
-      registeredEpochs.set(request.session_id, request.session_epoch);
-      response = { status: "PASS", registered: true };
+      const completeRegister = () => {
+        registeredEpochs.set(request.session_id, request.session_epoch);
+        socket.end(`${JSON.stringify({ status: "PASS", registered: true })}\n`);
+      };
+      if (pauseNextRegister) {
+        const hook = pauseNextRegister;
+        pauseNextRegister = null;
+        hook(completeRegister);
+        return;
+      }
+      completeRegister();
+      return;
+    } else if (request.operation === "retire_session_epoch") {
+      if (failNextRetireMode === "disconnect") {
+        failNextRetireMode = null;
+        socket.destroy();
+        return;
+      }
+      if (failNextRetireMode === "reject") {
+        failNextRetireMode = null;
+        socket.end(`${JSON.stringify({ status: "BLOCK", retired: false })}\n`);
+        return;
+      }
+      const active = registeredEpochs.get(request.session_id) === request.session_epoch;
+      if (active) registeredEpochs.set(request.session_id, `retired-${records.length}`);
+      response = { status: active ? "PASS" : "BLOCK", retired: active };
+      if (pauseNextRetireReply) {
+        const hook = pauseNextRetireReply;
+        pauseNextRetireReply = null;
+        hook(() => socket.end(`${JSON.stringify(response)}\n`));
+        return;
+      }
+    } else if (request.operation === "prepare_response_review") {
+      const valid = registeredEpochs.get(request.session_id) === request.session_epoch
+        && request.task_kind === "response" && Boolean(request.target_text);
+      response = {
+        status: valid ? "PASS" : "BLOCK",
+        ...(valid
+          ? { review_context_token: "fixture-response-review-context", expires_in: 180 }
+          : { error: "session epoch is not current" }),
+      };
     } else if (request.operation === "prepare_rewrite_context") {
       const valid = registeredEpochs.get(request.session_id) === request.session_epoch
         && request.profile_id === "native-fi-general-v1";
@@ -332,6 +377,41 @@ const server = net.createServer(socket => {
         && request.profile_id === "native-fi-general-v1"
         && request.request_id === "document-42-revision-1";
       response = { valid, version: "6.3.0" };
+    } else if (request.operation === "authorize_delivery" && request.task_kind === "response") {
+      const valid = request.release_token === "valid"
+        && registeredEpochs.get(request.session_id) === request.session_epoch
+        && Boolean(request.agent_id) && Boolean(request.channel);
+      if (valid) {
+        const grant = `blun-response-grant-${++responseGrantCounter}`;
+        responseGrants.set(grant, {
+          target_text: request.target_text,
+          session_id: request.session_id,
+          session_epoch: request.session_epoch,
+          agent_id: request.agent_id,
+          channel: request.channel,
+        });
+        response = { valid: true, status: "PASS", delivery_grant: grant, expires_in: 600 };
+      } else {
+        response = { valid: false, status: "BLOCK", checks: { response_context_current: false } };
+      }
+    } else if (request.operation === "consume_delivery" && request.task_kind === "response") {
+      const expected = responseGrants.get(request.delivery_grant);
+      const valid = Boolean(expected)
+        && expected.target_text === request.target_text
+        && expected.session_id === request.session_id
+        && expected.session_epoch === request.session_epoch
+        && expected.agent_id === request.agent_id
+        && expected.channel === request.channel;
+      if (expected) responseGrants.delete(request.delivery_grant);
+      response = { valid, status: valid ? "PASS" : "BLOCK", version: "6.3.0" };
+      if (pauseNextResponseConsume) {
+        const hook = pauseNextResponseConsume;
+        pauseNextResponseConsume = null;
+        hook(() => socket.end(`${JSON.stringify(response)}\n`));
+        return;
+      }
+    } else if (request.operation === "verify" && request.task_kind === "response") {
+      response = { valid: false, status: "BLOCK", checks: { response_delivery_authorization_required: false } };
     } else {
       response = { valid: request.release_token === "valid", version: "6.3.0" };
     }
@@ -397,21 +477,180 @@ server.listen(0, "127.0.0.1", async () => {
     buffered({ type: "tool-start", name: "release_response" });
     assert.deepEqual(events, [{ type: "tool-start", name: "release_response" }]);
 
+    const preparedResponseContext = await guard.prepareContext(context);
+    const preparedReview = await guard.prepareResponseReview(
+      preparedResponseContext,
+      "Natürlich ist das möglich.",
+    );
+    assert.equal(preparedReview.reviewContextToken, "fixture-response-review-context");
     const released = await guard.releaseResult({
       answer: JSON.stringify({ target_text: "Natürlich ist das möglich.", release_token: "valid" }),
-    }, context, event => events.push(event));
+    }, preparedResponseContext, event => events.push(event));
     assert.equal(released.answer, "Natürlich ist das möglich.");
     assert.equal(released.languageGuardVerified, true);
     assert.equal(released.languageGuard.languageSource, "config.language");
-    assert.equal(records.at(-1).task_kind, "response");
-    assert.equal(records.at(-1).service_token, "service-token-with-at-least-32-characters");
+    assert.deepEqual(
+      records.slice(-3).map(request => request.operation),
+      ["authorize_delivery", "consume_delivery", "retire_session_epoch"],
+    );
+    assert.equal(records.at(-2).task_kind, "response");
+    assert.equal(records.at(-2).service_token, "service-token-with-at-least-32-characters");
     assert.ok(!JSON.stringify(events).includes("secret draft"));
 
+    // Replay of the retired turn context must fail closed without emitting.
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Natürlich ist das möglich.", release_token: "valid" }) },
+      preparedResponseContext,
+      () => assert.fail("retired context must not emit"),
+    ), error => error.code === "receipt_rejected");
+
+    // Tampered token on a fresh turn must fail closed and retire its epoch.
+    const tamperedContext = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Noch eine Frage." }], meta: {}, channel: "desktop",
+    }));
     await assert.rejects(() => guard.releaseResult(
       { answer: JSON.stringify({ target_text: "Manipuliert", release_token: "wrong" }) },
-      context,
+      tamperedContext,
       () => assert.fail("blocked text must not emit"),
     ));
+    assert.equal(records.at(-1).operation, "retire_session_epoch");
+
+    // Cancelled turn must retire its epoch so an old token cannot be delivered later.
+    const cancelledContext = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Abbruch-Test." }], meta: {}, channel: "desktop",
+    }));
+    const cancelled = await guard.releaseResult({ cancelled: true }, cancelledContext);
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(records.at(-1).operation, "retire_session_epoch");
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Alte Antwort.", release_token: "valid" }) },
+      cancelledContext,
+      () => assert.fail("cancelled turn must not emit"),
+    ), error => error.code === "receipt_rejected");
+
+    // P1 race test: abort arriving WHILE consume_delivery is in flight must suppress
+    // emission even if cancel uses the pre-prepare baseContext reference.
+    const raceBase = guard.context({
+      messages: [{ role: "user", content: "Abbruch während Freigabe." }], meta: {}, channel: "desktop",
+    });
+    const racePrepared = await guard.prepareContext(raceBase);
+    let resumeConsume = null;
+    const consumeReached = new Promise(resolve => {
+      pauseNextResponseConsume = resume => {
+        resumeConsume = resume;
+        resolve();
+      };
+    });
+    const raceEmitted = [];
+    const inFlightDelivery = guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Darf nach Abbruch nicht erscheinen.", release_token: "valid" }) },
+      racePrepared,
+      event => raceEmitted.push(event),
+    );
+    await consumeReached;
+    // Concurrent second releaseResult while the first is in flight must also fail closed.
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Doppelte Ausgabe.", release_token: "valid" }) },
+      racePrepared,
+      () => assert.fail("concurrent duplicate delivery must not emit"),
+    ), error => error.code === "receipt_rejected");
+    // Now abort mid-flight via the original baseContext before consume_delivery resolves!
+    const midFlightAbort = await guard.retireContext(raceBase);
+    assert.equal(midFlightAbort.retired, true);
+    assert.equal(midFlightAbort.locallyBlocked, true);
+    resumeConsume();
+    await assert.rejects(() => inFlightDelivery, error => error.code === "receipt_rejected");
+    assert.deepEqual(raceEmitted, [], "no delta or done event may emit after mid-flight abort");
+
+    // P2 failed-retire tests: local lock must stay active while Guard-confirmed retirement
+    // must NOT falsely report retired: true after disconnect or rejection.
+    const disconnectCtx = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Netzwerkfehler beim Widerruf." }], meta: {}, channel: "desktop",
+    }));
+    failNextRetireMode = "disconnect";
+    await assert.rejects(() => guard.retireContext(disconnectCtx), error => error.code === "guard_unavailable");
+    // Even before Guard confirms retirement, local delivery is already blocked fail-closed.
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Gesperrt.", release_token: "valid" }) },
+      disconnectCtx,
+      () => assert.fail("locally locked context must not emit"),
+    ), error => error.code === "receipt_rejected");
+    // Retry now reaches GuardService and receives real confirmation (not cached false positive).
+    const disconnectRetry = await guard.retireContext(disconnectCtx);
+    assert.equal(disconnectRetry.retired, true);
+    assert.equal(disconnectRetry.locallyBlocked, true);
+
+    const rejectCtx = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Abgelehnter Widerruf." }], meta: {}, channel: "desktop",
+    }));
+    failNextRetireMode = "reject";
+    const firstReject = await guard.retireContext(rejectCtx);
+    assert.equal(firstReject.retired, false);
+    assert.equal(firstReject.locallyBlocked, true);
+    const retiresBeforeSecond = records.filter(r => r.operation === "retire_session_epoch").length;
+    failNextRetireMode = "reject";
+    const secondReject = await guard.retireContext(rejectCtx);
+    assert.equal(secondReject.retired, false, "unconfirmed retire must not become retired: true on retry");
+    assert.equal(
+      records.filter(r => r.operation === "retire_session_epoch").length,
+      retiresBeforeSecond + 1,
+      "retry must re-query GuardService until confirmed",
+    );
+    const finalConfirm = await guard.retireContext(rejectCtx);
+    assert.equal(finalConfirm.retired, true);
+
+    // P2 registration-abort race test: early retire arrives BEFORE register_session_epoch
+    // (returns retired: false after register confirms) -> prepareContext MUST issue a fresh
+    // retire_session_epoch AFTER registration so the newly registered epoch does not stay active.
+    const regRaceCtx = guard.context({
+      messages: [{ role: "user", content: "Abbruch während Registrierung." }], meta: {}, channel: "desktop",
+    });
+    const retiresBeforeRegRace = records.filter(r => r.operation === "retire_session_epoch").length;
+    let releaseRegister = null;
+    const registerArrived = new Promise(resolve => {
+      pauseNextRegister = resume => {
+        releaseRegister = resume;
+        resolve();
+      };
+    });
+    let releaseEarlyRetireReply = null;
+    const earlyRetireProcessed = new Promise(resolve => {
+      pauseNextRetireReply = resume => {
+        releaseEarlyRetireReply = resume;
+        resolve();
+      };
+    });
+    const prepPromise = guard.prepareContext(regRaceCtx);
+    await registerArrived;
+    // Start abort while register_session_epoch is still paused before updating Guard state.
+    const earlyRetirePromise = guard.retireContext(regRaceCtx);
+    await earlyRetireProcessed;
+    // Now Guard processes register_session_epoch and replies { registered: true } while early retire's
+    // { retired: false } reply is still in flight back to the adapter.
+    releaseRegister();
+    await new Promise(resolve => setImmediate(resolve));
+    releaseEarlyRetireReply();
+    const earlyRetireResult = await earlyRetirePromise;
+    assert.equal(earlyRetireResult.retired, false);
+    assert.equal(earlyRetireResult.locallyBlocked, true);
+    await assert.rejects(() => prepPromise, error => error.code === "guard_unavailable");
+    assert.notEqual(
+      registeredEpochs.get(regRaceCtx.sessionId),
+      regRaceCtx.sessionEpoch,
+      "epoch registered just before abort must be retired on GuardService via a fresh retire call",
+    );
+    assert.equal(
+      records.filter(r => r.operation === "retire_session_epoch").length,
+      retiresBeforeRegRace + 2,
+      "must issue a fresh post-registration retire after the stale pre-registration retire returned false",
+    );
+    const confirmedAfterRegRace = await guard.retireContext(regRaceCtx);
+    assert.equal(confirmedAfterRegRace.retired, true);
+    assert.equal(
+      records.filter(r => r.operation === "retire_session_epoch").length,
+      retiresBeforeRegRace + 2,
+      "already confirmed retirement must not send a third redundant RPC",
+    );
 
     const rewriteBase = guard.context({
       messages: [{ role: "user", content: "Muokkaa teksti luontevammaksi." }],

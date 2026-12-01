@@ -1,8 +1,8 @@
 # Current conversation policy (6.200.0)
 
-Ordinary conversations require no second model call, release_response, receipt or envelope. Keep native spelling and diacritics. The legacy BLUN_LANGUAGE_GUARD_MANDATORY=1 setting alone has no effect on response review. Only explicitly requested optional review uses BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1 or King languageGuardResponseReview: true. The protected response rules below apply exclusively to that optional mode.
+Ordinary conversations are not reviewed by BLUN Language Guard by default: they require no second model call, release_response, receipt or envelope, and the MCP server hides release_response while disabled. Keep native spelling and diacritics. The legacy BLUN_LANGUAGE_GUARD_MANDATORY=1 setting alone has no effect on response review. Only the trusted host or operator configuration—never the model—may toggle optional response review on (`BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1`, `--response-review on`, King `languageGuardResponseReview: true`, or `--review-response`) or back off (`0`/unset, `--response-review off`, `languageGuardResponseReview: false`, or `--no-review-response`). The protected response rules below apply exclusively to that optional mode.
 
-Published translations require trusted task_kind: translation and release_translation; requested revisions require task_kind: rewrite and rewrite_text. Their isolated review, meaning preservation, one-time grants and fail-closed delivery remain mandatory. Classify before model execution. Never migrate an old global mandatory setting into the new opt-in. Reload plugins or start a fresh session after update.
+Published translations, localizations, and publication texts require trusted `task_kind: translation` and `release_translation`; requested revisions require `task_kind: rewrite` and `rewrite_text`. Their isolated review, meaning preservation, one-time grants and fail-closed delivery remain mandatory in both switch positions. Classify before model execution. Never migrate an old global mandatory setting into the new opt-in. Reload plugins or start a fresh session after update.
 
 # BLUN Language Guard — mandatory agent rules
 

@@ -1755,6 +1755,13 @@ async function main() {
   currentHookInput = input;
   if (!requiresRelease()) {
     const tool = String(input.tool_name || "");
+    if (mode === "pre-tool" && /release_response$/.test(tool)) {
+      emit({ hookSpecificOutput: { hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "Ordinary response review is disabled by host configuration (BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW is not 1). Translations, localizations, and publication texts must use trusted translation routing and release_translation.",
+      } });
+      return;
+    }
     // Publication tools still enter their protected path. Rewrite requires host bindings.
     if (!["pre-tool", "post-tool", "post-tool-failure"].includes(mode)
         || !/(?:release_translation|rewrite_text)$/.test(tool)) {
