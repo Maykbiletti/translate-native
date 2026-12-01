@@ -305,6 +305,8 @@ const registeredEpochs = new Map();
 const rewriteGrants = new Set();
 const responseGrants = new Map();
 let responseGrantCounter = 0;
+let pauseNextResponseConsume = null;
+let failNextRetireMode = null; // "reject" | "disconnect" | null
 const server = net.createServer(socket => {
   let raw = "";
   socket.setEncoding("utf8");
@@ -318,6 +320,16 @@ const server = net.createServer(socket => {
       registeredEpochs.set(request.session_id, request.session_epoch);
       response = { status: "PASS", registered: true };
     } else if (request.operation === "retire_session_epoch") {
+      if (failNextRetireMode === "disconnect") {
+        failNextRetireMode = null;
+        socket.destroy();
+        return;
+      }
+      if (failNextRetireMode === "reject") {
+        failNextRetireMode = null;
+        socket.end(`${JSON.stringify({ status: "BLOCK", retired: false })}\n`);
+        return;
+      }
       const active = registeredEpochs.get(request.session_id) === request.session_epoch;
       if (active) registeredEpochs.set(request.session_id, `retired-${records.length}`);
       response = { status: active ? "PASS" : "BLOCK", retired: active };
@@ -374,6 +386,12 @@ const server = net.createServer(socket => {
         && expected.channel === request.channel;
       if (expected) responseGrants.delete(request.delivery_grant);
       response = { valid, status: valid ? "PASS" : "BLOCK", version: "6.3.0" };
+      if (pauseNextResponseConsume) {
+        const hook = pauseNextResponseConsume;
+        pauseNextResponseConsume = null;
+        hook(() => socket.end(`${JSON.stringify(response)}\n`));
+        return;
+      }
     } else if (request.operation === "verify" && request.task_kind === "response") {
       response = { valid: false, status: "BLOCK", checks: { response_delivery_authorization_required: false } };
     } else {
@@ -491,6 +509,77 @@ server.listen(0, "127.0.0.1", async () => {
       cancelledContext,
       () => assert.fail("cancelled turn must not emit"),
     ), error => error.code === "receipt_rejected");
+
+    // P1 race test: abort arriving WHILE consume_delivery is in flight must suppress
+    // emission even if cancel uses the pre-prepare baseContext reference.
+    const raceBase = guard.context({
+      messages: [{ role: "user", content: "Abbruch während Freigabe." }], meta: {}, channel: "desktop",
+    });
+    const racePrepared = await guard.prepareContext(raceBase);
+    let resumeConsume = null;
+    const consumeReached = new Promise(resolve => {
+      pauseNextResponseConsume = resume => {
+        resumeConsume = resume;
+        resolve();
+      };
+    });
+    const raceEmitted = [];
+    const inFlightDelivery = guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Darf nach Abbruch nicht erscheinen.", release_token: "valid" }) },
+      racePrepared,
+      event => raceEmitted.push(event),
+    );
+    await consumeReached;
+    // Concurrent second releaseResult while the first is in flight must also fail closed.
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Doppelte Ausgabe.", release_token: "valid" }) },
+      racePrepared,
+      () => assert.fail("concurrent duplicate delivery must not emit"),
+    ), error => error.code === "receipt_rejected");
+    // Now abort mid-flight via the original baseContext before consume_delivery resolves!
+    const midFlightAbort = await guard.retireContext(raceBase);
+    assert.equal(midFlightAbort.retired, true);
+    assert.equal(midFlightAbort.locallyBlocked, true);
+    resumeConsume();
+    await assert.rejects(() => inFlightDelivery, error => error.code === "receipt_rejected");
+    assert.deepEqual(raceEmitted, [], "no delta or done event may emit after mid-flight abort");
+
+    // P2 failed-retire tests: local lock must stay active while Guard-confirmed retirement
+    // must NOT falsely report retired: true after disconnect or rejection.
+    const disconnectCtx = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Netzwerkfehler beim Widerruf." }], meta: {}, channel: "desktop",
+    }));
+    failNextRetireMode = "disconnect";
+    await assert.rejects(() => guard.retireContext(disconnectCtx), error => error.code === "guard_unavailable");
+    // Even before Guard confirms retirement, local delivery is already blocked fail-closed.
+    await assert.rejects(() => guard.releaseResult(
+      { answer: JSON.stringify({ target_text: "Gesperrt.", release_token: "valid" }) },
+      disconnectCtx,
+      () => assert.fail("locally locked context must not emit"),
+    ), error => error.code === "receipt_rejected");
+    // Retry now reaches GuardService and receives real confirmation (not cached false positive).
+    const disconnectRetry = await guard.retireContext(disconnectCtx);
+    assert.equal(disconnectRetry.retired, true);
+    assert.equal(disconnectRetry.locallyBlocked, true);
+
+    const rejectCtx = await guard.prepareContext(guard.context({
+      messages: [{ role: "user", content: "Abgelehnter Widerruf." }], meta: {}, channel: "desktop",
+    }));
+    failNextRetireMode = "reject";
+    const firstReject = await guard.retireContext(rejectCtx);
+    assert.equal(firstReject.retired, false);
+    assert.equal(firstReject.locallyBlocked, true);
+    const retiresBeforeSecond = records.filter(r => r.operation === "retire_session_epoch").length;
+    failNextRetireMode = "reject";
+    const secondReject = await guard.retireContext(rejectCtx);
+    assert.equal(secondReject.retired, false, "unconfirmed retire must not become retired: true on retry");
+    assert.equal(
+      records.filter(r => r.operation === "retire_session_epoch").length,
+      retiresBeforeSecond + 1,
+      "retry must re-query GuardService until confirmed",
+    );
+    const finalConfirm = await guard.retireContext(rejectCtx);
+    assert.equal(finalConfirm.retired, true);
 
     const rewriteBase = guard.context({
       messages: [{ role: "user", content: "Muokkaa teksti luontevammaksi." }],

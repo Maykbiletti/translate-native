@@ -415,7 +415,16 @@ function resolveResponseReviewEnabled(config = {}, environment = process.env) {
 
 function createBlunLanguageGuard({ store, getConfig, environment = process.env }) {
   const defaultSessionId = `blun-code-session-${crypto.randomBytes(16).toString("hex")}`;
-  const retiredContexts = new WeakSet();
+  const lifecycles = new WeakMap();
+
+  function attachLifecycle(guardContext, lifecycle) {
+    lifecycles.set(guardContext, lifecycle);
+    return guardContext;
+  }
+
+  function lifecycleOf(guardContext) {
+    return guardContext && typeof guardContext === "object" ? lifecycles.get(guardContext) : undefined;
+  }
 
   function context({ messages, meta = {}, channel = "desktop" }) {
     const prompt = String(messages?.[messages.length - 1]?.content || "");
@@ -494,7 +503,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       : (route.taskKind === "response" && required)
         ? (suppliedSessionEpoch ? "host" : "generated")
         : (suppliedSessionEpoch ? "host" : "");
-    return {
+    const guardContext = {
       required,
       hostContext: {
         task_kind: route.taskKind,
@@ -523,12 +532,60 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       route,
       languageSource: languageResolution.source,
     };
+    if (route.taskKind === "response" && required) {
+      attachLifecycle(guardContext, {
+        state: "active",
+        delivering: false,
+        retiredOnGuard: false,
+        retireInFlight: null,
+      });
+    }
+    return guardContext;
+  }
+
+  async function retireEpochOnGuard(guardContext, lifecycle, { bestEffort = false } = {}) {
+    if (lifecycle.retiredOnGuard) return true;
+    if (!guardContext.endpoint || !guardContext.sessionId || !guardContext.sessionEpoch) {
+      return false;
+    }
+    if (!lifecycle.retireInFlight) {
+      const request = (async () => {
+        try {
+          const retired = await callGuardService(
+            guardContext.endpoint,
+            {
+              operation: "retire_session_epoch",
+              session_id: guardContext.sessionId,
+              session_epoch: guardContext.sessionEpoch,
+            },
+            { serviceToken: guardContext.serviceToken },
+          );
+          if (retired?.retired === true) {
+            lifecycle.retiredOnGuard = true;
+            return true;
+          }
+          return false;
+        } finally {
+          if (lifecycle.retireInFlight === request) {
+            lifecycle.retireInFlight = null;
+          }
+        }
+      })();
+      lifecycle.retireInFlight = request;
+    }
+    try {
+      return await lifecycle.retireInFlight;
+    } catch (error) {
+      if (bestEffort) return false;
+      throw error;
+    }
   }
 
   async function prepareContext(guardContext) {
     if (guardContext?.required === false) return guardContext;
     if (guardContext?.route?.taskKind === "response") {
-      if (retiredContexts.has(guardContext)) {
+      const lifecycle = lifecycleOf(guardContext);
+      if (lifecycle && lifecycle.state !== "active") {
         throw new LanguageGuardBlocked("response session is already retired", "guard_unavailable");
       }
       if (guardContext.sessionEpochSource === "generated" && !guardContext.sessionEpochRegistered) {
@@ -544,7 +601,12 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
         if (registered?.registered !== true) {
           throw new LanguageGuardBlocked("response session could not be registered", "guard_unavailable");
         }
-        return { ...guardContext, sessionEpochRegistered: true };
+        if (lifecycle && lifecycle.state !== "active") {
+          await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+          throw new LanguageGuardBlocked("response session was aborted during preparation", "guard_unavailable");
+        }
+        const prepared = { ...guardContext, sessionEpochRegistered: true };
+        return lifecycle ? attachLifecycle(prepared, lifecycle) : prepared;
       }
       return guardContext;
     }
@@ -594,7 +656,8 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
     if (!guardContext || guardContext.required !== true || guardContext?.route?.taskKind !== "response") {
       throw new LanguageGuardBlocked("response review is not enabled for this host context", "invalid_host_context");
     }
-    if (retiredContexts.has(guardContext)) {
+    const lifecycle = lifecycleOf(guardContext);
+    if (lifecycle && lifecycle.state !== "active") {
       throw new LanguageGuardBlocked("response session is already retired", "guard_unavailable");
     }
     const targetText = typeof candidate === "string" ? candidate : candidate?.targetText;
@@ -616,6 +679,9 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       guardContext.endpoint, request, { serviceToken: guardContext.serviceToken },
     );
     if (prepared?.status !== "PASS" && prepared?.error === "session epoch is not current") {
+      if (lifecycle && lifecycle.state !== "active") {
+        throw new LanguageGuardBlocked("response session is already retired", "guard_unavailable");
+      }
       const registered = await callGuardService(
         guardContext.endpoint,
         {
@@ -628,9 +694,17 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       if (registered?.registered !== true) {
         throw new LanguageGuardBlocked("response session could not be registered", "guard_unavailable");
       }
+      if (lifecycle && lifecycle.state !== "active") {
+        await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+        throw new LanguageGuardBlocked("response session was aborted during review preparation", "guard_unavailable");
+      }
       prepared = await callGuardService(
         guardContext.endpoint, request, { serviceToken: guardContext.serviceToken },
       );
+    }
+    if (lifecycle && lifecycle.state !== "active") {
+      await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+      throw new LanguageGuardBlocked("response session was aborted during review preparation", "guard_unavailable");
     }
     if (prepared?.status !== "PASS" || typeof prepared.review_context_token !== "string"
         || !prepared.review_context_token) {
@@ -644,28 +718,18 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
 
   async function retireContext(guardContext, { bestEffort = false } = {}) {
     if (!guardContext || guardContext.required !== true || guardContext?.route?.taskKind !== "response") {
-      return { retired: false };
+      return { retired: false, locallyBlocked: false };
     }
-    if (retiredContexts.has(guardContext)) return { retired: true };
-    retiredContexts.add(guardContext);
-    if (!guardContext.endpoint || !guardContext.sessionId || !guardContext.sessionEpoch) {
-      return { retired: false };
+    let lifecycle = lifecycleOf(guardContext);
+    if (!lifecycle) {
+      lifecycle = { state: "active", delivering: false, retiredOnGuard: false, retireInFlight: null };
+      attachLifecycle(guardContext, lifecycle);
     }
-    try {
-      const retired = await callGuardService(
-        guardContext.endpoint,
-        {
-          operation: "retire_session_epoch",
-          session_id: guardContext.sessionId,
-          session_epoch: guardContext.sessionEpoch,
-        },
-        { serviceToken: guardContext.serviceToken },
-      );
-      return { retired: retired?.retired === true };
-    } catch (error) {
-      if (bestEffort) return { retired: false };
-      throw error;
+    if (lifecycle.state === "active") {
+      lifecycle.state = "aborted";
     }
+    const confirmed = await retireEpochOnGuard(guardContext, lifecycle, { bestEffort });
+    return { retired: confirmed, locallyBlocked: true };
   }
 
   function mandatoryInstruction(guardContext) {
@@ -713,8 +777,14 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
   }
 
   async function releaseResult(result, guardContext, emit) {
+    const isGuardedResponse = guardContext?.required === true && guardContext?.route?.taskKind === "response";
+    let lifecycle = isGuardedResponse ? lifecycleOf(guardContext) : undefined;
+    if (isGuardedResponse && !lifecycle) {
+      lifecycle = { state: "active", delivering: false, retiredOnGuard: false, retireInFlight: null };
+      attachLifecycle(guardContext, lifecycle);
+    }
     if (result?.error || result?.cancelled) {
-      if (guardContext?.required === true && guardContext?.route?.taskKind === "response") {
+      if (isGuardedResponse) {
         await retireContext(guardContext, { bestEffort: true });
       }
       return result;
@@ -728,8 +798,15 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       }
       return result;
     }
-    if (guardContext?.route?.taskKind === "response" && retiredContexts.has(guardContext)) {
-      throw new LanguageGuardBlocked("response session is already retired", "receipt_rejected");
+    if (isGuardedResponse) {
+      if (result?.signal?.aborted || guardContext?.signal?.aborted) {
+        await retireContext(guardContext, { bestEffort: true });
+        throw new LanguageGuardBlocked("response session was aborted before delivery", "receipt_rejected");
+      }
+      if (lifecycle.state !== "active" || lifecycle.delivering) {
+        throw new LanguageGuardBlocked("response session is already closed or in delivery", "receipt_rejected");
+      }
+      lifecycle.delivering = true;
     }
     const rawEnvelope = result?.answer || result?.reply || "";
     let verified;
@@ -744,10 +821,24 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
         sessionId: guardContext.sessionId,
         sessionEpoch: guardContext.sessionEpoch,
       });
-    } finally {
-      if (guardContext?.route?.taskKind === "response" && guardContext.sessionEpochSource === "generated") {
+      if (isGuardedResponse && guardContext.sessionEpochSource === "generated") {
+        await retireEpochOnGuard(guardContext, lifecycle, { bestEffort: true });
+      }
+      if (isGuardedResponse) {
+        if (result?.signal?.aborted || guardContext?.signal?.aborted || lifecycle.state !== "active") {
+          await retireContext(guardContext, { bestEffort: true });
+          throw new LanguageGuardBlocked("response session was aborted before delivery", "receipt_rejected");
+        }
+        // Final synchronous commit point: zero awaits between state="delivered" and emit().
+        lifecycle.state = "delivered";
+      }
+    } catch (error) {
+      if (isGuardedResponse && guardContext.sessionEpochSource === "generated") {
         await retireContext(guardContext, { bestEffort: true });
       }
+      throw error;
+    } finally {
+      if (lifecycle) lifecycle.delivering = false;
     }
     if (typeof emit === "function") {
       emit({ type: "text-delta", delta: verified.text, languageGuardVerified: true });

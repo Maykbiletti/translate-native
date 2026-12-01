@@ -513,7 +513,51 @@ function callRealMcp({ cliArgs = [], envOverrides = {}, requests }) {
   }, { serviceToken: cancelCtx.serviceToken });
   assert.equal(cancelDirect.valid, false);
 
-  // Additional turns without meta.sessionId must reuse the single instance session bucket (bounded bindings).
+  // Concurrent abort while releaseResult is in flight against the real GuardService must suppress emission.
+  const raceBaseCtx = configOnGuard.context({
+    messages: [{ role: "user", content: "Abbruch im Flug" }],
+    meta: { agentName: "king-agent" },
+    channel: "desktop",
+  });
+  const raceCtx = await configOnGuard.prepareContext(raceBaseCtx);
+  const raceReview = await configOnGuard.prepareResponseReview(raceCtx, targetCancel);
+  const [mcpRaceRelease] = callRealMcp({
+    cliArgs: ["--response-review", "on"],
+    envOverrides: {
+      BLUN_LANGUAGE_GUARD_AGENT_ID: raceCtx.agentId,
+      BLUN_LANGUAGE_GUARD_CHANNEL: raceCtx.channel,
+    },
+    requests: [{
+      method: "tools/call",
+      params: {
+        name: "release_response",
+        arguments: {
+          target_text: targetCancel,
+          language: "de-DE",
+          content_type: "prose",
+          review_context_token: raceReview.reviewContextToken,
+        },
+      },
+    }],
+  });
+  const raceToken = mcpRaceRelease.result.structuredContent.release_token;
+  const raceEmitted = [];
+  const inFlightRelease = configOnGuard.releaseResult(
+    { answer: JSON.stringify({ target_text: targetCancel, release_token: raceToken }) },
+    raceCtx,
+    event => raceEmitted.push(event),
+  );
+  // Fire abort immediately while authorize_delivery / consume_delivery is still in flight on loopback TCP.
+  const midFlightAbort = configOnGuard.retireContext(raceBaseCtx);
+  await assert.rejects(
+    () => inFlightRelease,
+    error => ["receipt_rejected", "delivery_rejected"].includes(error.code),
+  );
+  const midFlightAbortResult = await midFlightAbort;
+  assert.equal(midFlightAbortResult.locallyBlocked, true);
+  assert.deepEqual(raceEmitted, []);
+
+  // Additional turns without meta.sessionId must reuse the single instance session ID.
   for (let i = 0; i < 3; i += 1) {
     const loopCtx = await configOnGuard.prepareContext(configOnGuard.context({
       messages: [{ role: "user", content: `Runde ${i}` }],
@@ -626,9 +670,11 @@ function callRealMcp({ cliArgs = [], envOverrides = {}, requests }) {
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 payload = json.loads(result.stdout)
                 self.assertTrue(payload["ok"])
-                # 4 real MCP release_response calls: targetA, tamperProbe, cancelledTurn, targetB.
-                self.assertEqual(len(reviewer.calls), 4)
-                # Bounded session bindings: 1 bucket for defaultSessionId across 6 turns + 1 for king-host-session.
+                # 5 real MCP release_response calls: targetA, tamperProbe, cancelledTurn, inFlightRace, targetB.
+                self.assertEqual(len(reviewer.calls), 5)
+                # Constant session IDs on adapter side: 1 defaultSessionId + 1 king-host-session.
+                # Note: guard_service.py itself retains per-epoch replay hashes inside
+                # session_epoch_history for process lifetime (untouched in PR #36).
                 self.assertEqual(len(service.session_epochs), 2)
                 self.assertEqual(len(service.session_epoch_history), 2)
                 # Zero turn epochs remain active (all replaced by retirement tombstones).
