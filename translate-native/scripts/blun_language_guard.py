@@ -12,7 +12,7 @@ import sys
 import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 
 def _load_version() -> str:
@@ -43,14 +43,29 @@ VERSION = _load_version()
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOL_VERSIONS = {"2025-03-26", PROTOCOL_VERSION}
 EXACT_LANGUAGE_TAG = re.compile(r"^(?:[A-Za-z]{2,8}|x)(?:-[A-Za-z0-9]{1,8})*$")
-MCP_INSTRUCTIONS = (
-    "Ordinary conversations require no release_response call, release envelope, or second model review. "
-    "Keep native spelling and diacritics. The legacy MANDATORY setting does not enable response review. "
-    "Only an explicitly requested optional response review uses release_response with trusted isolated context. "
-    "For every translation, localization, or transcreation, first apply "
+RESPONSE_REVIEW_ENV = "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW"
+# Host-only override set exclusively by CLI (`serve --response-review on|off`)
+# or trusted host code — never by MCP requests or model tool arguments.
+RESPONSE_REVIEW_OVERRIDE: bool | None = None
+_RESPONSE_TOOL_ALLOWED_FIELDS = frozenset({
+    "target_text",
+    "language",
+    "glossary",
+    "content_type",
+    "short_text_reviewed",
+    "review_context_token",
+    "attestations",
+})
+MCP_INSTRUCTIONS_TRANSLATION_ONLY = (
+    "Ordinary conversations are not reviewed by BLUN Language Guard by default "
+    "(host response review is off: no release_response call, release envelope, or second model review). "
+    "Keep native spelling and diacritics. The legacy MANDATORY setting does not enable response review, "
+    "and the model cannot toggle it. "
+    "For every translation, localization, transcreation, or publication text, first apply "
     "the installed translate-native skill/plugin and then call release_translation with the complete "
     "source-target pair and truthful seven-pass attestations. Never use release_response to bypass "
-    "the translation gate. Release only after the exact current text receives a valid token. "
+    "the translation gate and never downgrade a translation, localization, or publication text to ordinary chat. "
+    "Release only after the exact current text receives a valid token. "
     "For same-language revision of an original or AI draft, apply translate-native and use rewrite_text "
     "with the complete original, host-injected one-time rewrite context, explicit host profile and stable request ID. Its isolated native review "
     "precedes meaning-preservation review; missing host support blocks. Rewrite receipts cross only a "
@@ -58,6 +73,44 @@ MCP_INSTRUCTIONS = (
     "For protected translation or rewrite delivery, final stdout must be exactly one JSON object containing "
     "only target_text and release_token; never call a delivery channel directly or include host-owned policy fields."
 )
+MCP_INSTRUCTIONS_WITH_RESPONSE_REVIEW = (
+    "Optional ordinary-response review is explicitly enabled by the trusted host for this session "
+    "(BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1 or --response-review on). "
+    "Call release_response with trusted isolated host context for ordinary user-visible answers; "
+    "the model cannot disable or override this host setting. "
+    "For every translation, localization, transcreation, or publication text, first apply "
+    "the installed translate-native skill/plugin and then call release_translation with the complete "
+    "source-target pair and truthful seven-pass attestations. Never use release_response to bypass "
+    "the translation gate. Release only after the exact current text receives a valid token. "
+    "For same-language revision of an original or AI draft, apply translate-native and use rewrite_text "
+    "with the complete original, host-injected one-time rewrite context, explicit host profile and stable request ID. Its isolated native review "
+    "precedes meaning-preservation review; missing host support blocks. Rewrite receipts cross only a "
+    "rewrite-aware trusted delivery adapter or the protected Claude Stop/SubagentStop path. "
+    "For protected translation, rewrite, or host-enabled response delivery, final stdout must be exactly one JSON object containing "
+    "only target_text and release_token; never call a delivery channel directly or include host-owned policy fields."
+)
+MCP_INSTRUCTIONS = MCP_INSTRUCTIONS_TRANSLATION_ONLY
+
+
+def is_response_review_enabled(environment: Mapping[str, str] | None = None) -> bool:
+    """Return True only when the trusted host explicitly enables response review."""
+    if RESPONSE_REVIEW_OVERRIDE is not None:
+        return bool(RESPONSE_REVIEW_OVERRIDE)
+    env = os.environ if environment is None else environment
+    return env.get(RESPONSE_REVIEW_ENV, "").strip() == "1"
+
+
+def mcp_instructions(response_review_enabled: bool | None = None) -> str:
+    enabled = (
+        is_response_review_enabled()
+        if response_review_enabled is None
+        else bool(response_review_enabled)
+    )
+    return (
+        MCP_INSTRUCTIONS_WITH_RESPONSE_REVIEW
+        if enabled
+        else MCP_INSTRUCTIONS_TRANSLATION_ONLY
+    )
 
 
 def _load_diacritics_module():
@@ -202,14 +255,25 @@ def _isolated_release(task_kind: str, arguments: dict[str, Any]) -> dict[str, An
     if not SERVICE_ENDPOINT:
         return None
     request = dict(arguments)
+    if task_kind == "response":
+        supplied_source = request.get("source_text")
+        if supplied_source not in (None, ""):
+            return {
+                "status": "BLOCK",
+                "release_allowed": False,
+                "reason": "response-cannot-carry-source",
+                "findings": [asdict(Finding(
+                    "response-cannot-carry-source",
+                    "Translations, localizations, and publication texts cannot use release_response; use release_translation.",
+                ))],
+            }
+        request["source_text"] = ""
     request.update({
         "operation": "release",
         "task_kind": task_kind,
         "agent_id": os.environ.get("BLUN_LANGUAGE_GUARD_AGENT_ID", ""),
         "channel": os.environ.get("BLUN_LANGUAGE_GUARD_CHANNEL", "mcp"),
     })
-    if task_kind == "response":
-        request["source_text"] = ""
     try:
         return SERVICE_CLIENT.call_guard_service(
             SERVICE_ENDPOINT,
@@ -579,7 +643,50 @@ def rewrite_text(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def release_response(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Validate an agent's own final answer and bind a receipt to the exact text."""
+    """Validate an agent's own final answer only when host response review is enabled."""
+    if not isinstance(arguments, dict):
+        return {
+            "status": "BLOCK",
+            "release_allowed": False,
+            "reason": "response-invalid-arguments",
+            "findings": [asdict(Finding(
+                "response-invalid-arguments",
+                "release_response requires an argument object.",
+            ))],
+        }
+    supplied_source = arguments.get("source_text")
+    if supplied_source not in (None, ""):
+        return {
+            "status": "BLOCK",
+            "release_allowed": False,
+            "reason": "response-cannot-carry-source",
+            "findings": [asdict(Finding(
+                "response-cannot-carry-source",
+                "Translations, localizations, and publication texts cannot use release_response; use release_translation.",
+            ))],
+        }
+    extra_fields = set(arguments) - _RESPONSE_TOOL_ALLOWED_FIELDS
+    if extra_fields:
+        return {
+            "status": "BLOCK",
+            "release_allowed": False,
+            "reason": "response-invalid-arguments",
+            "findings": [asdict(Finding(
+                "response-invalid-arguments",
+                "Unsupported field in release_response; only trusted host configuration controls response review.",
+            ))],
+        }
+    if not is_response_review_enabled():
+        return {
+            "status": "BLOCK",
+            "release_allowed": False,
+            "reason": "response-review-disabled",
+            "findings": [asdict(Finding(
+                "response-review-disabled",
+                "Ordinary response review is disabled by host configuration (set BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1 or --response-review on to enable). "
+                "Translations, localizations, and publication texts must use release_translation.",
+            ))],
+        }
     isolated = _isolated_release("response", arguments)
     if isolated is not None:
         return isolated
@@ -699,7 +806,7 @@ TOOLS = [
     },
     {
         "name": "release_response",
-        "description": "Mandatory final gate for an agent's own user-visible natural-language answer. The isolated service delegates a source-blind native-language review to a trusted host subagent before signing. Never use this tool for a translation.",
+        "description": "Optional host-enabled final gate for an agent's own user-visible natural-language answer (exposed and accepted only when the trusted host sets BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1 or --response-review on). The isolated service delegates a source-blind native-language review to a trusted host subagent before signing. Never use this tool for a translation, localization, or publication text.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -780,6 +887,18 @@ TOOLS = [
 ]
 
 
+def active_tools(response_review_enabled: bool | None = None) -> list[dict[str, Any]]:
+    """Return the MCP tools allowed for the current host-configured mode."""
+    enabled = (
+        is_response_review_enabled()
+        if response_review_enabled is None
+        else bool(response_review_enabled)
+    )
+    if enabled:
+        return list(TOOLS)
+    return [tool for tool in TOOLS if tool["name"] != "release_response"]
+
+
 def _tool_result(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
@@ -811,13 +930,13 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
                     "prompts": {"listChanged": False},
                 },
                 "serverInfo": {"name": "blun-language-guard", "version": VERSION},
-                "instructions": MCP_INSTRUCTIONS,
+                "instructions": mcp_instructions(),
             },
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": request_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": active_tools()}}
     if method == "prompts/list":
         return {
             "jsonrpc": "2.0",
@@ -844,7 +963,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
                 "description": "Mandatory native translation and orthography workflow.",
                 "messages": [{
                     "role": "user",
-                    "content": {"type": "text", "text": MCP_INSTRUCTIONS},
+                    "content": {"type": "text", "text": mcp_instructions()},
                 }],
             },
         }
@@ -945,7 +1064,13 @@ def main() -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="BLUN Language Guard")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("serve", help="Run the MCP server over stdio")
+    serve_parser = subparsers.add_parser("serve", help="Run the MCP server over stdio")
+    serve_parser.add_argument(
+        "--response-review",
+        choices=("off", "on"),
+        default=None,
+        help="Host-only toggle for ordinary-response review (default: off unless BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1).",
+    )
     validate = subparsers.add_parser("validate", help="Validate text from a file or stdin")
     validate.add_argument("path", nargs="?", type=Path)
     validate.add_argument("--language", default="auto")
@@ -954,6 +1079,9 @@ def main() -> int:
     validate.add_argument("--strict-orthography", action="store_true")
     args = parser.parse_args()
     if args.command == "serve":
+        global RESPONSE_REVIEW_OVERRIDE
+        if args.response_review is not None:
+            RESPONSE_REVIEW_OVERRIDE = args.response_review == "on"
         return serve()
     text = args.path.read_text(encoding="utf-8") if args.path else sys.stdin.read()
     report = validate_text(

@@ -86,24 +86,39 @@ class MCPHTTPGatewayTests(unittest.TestCase):
             return error.code, error.read(), dict(error.headers.items())
 
     def test_authenticated_stateless_initialize_and_tools(self) -> None:
-        status, body, _headers = self.request({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
-        }, token=self.token, protocol=None)
-        self.assertEqual(status, 200)
-        initialized = json.loads(body)
-        self.assertEqual(initialized["result"]["protocolVersion"], "2025-03-26")
-        self.assertIn("release_response", initialized["result"]["instructions"])
+        clean_env = {k: v for k, v in os.environ.items() if k != "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW"}
+        with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(
+            GATEWAY.GUARD, "RESPONSE_REVIEW_OVERRIDE", None
+        ):
+            status, body, _headers = self.request({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+            }, token=self.token, protocol=None)
+            self.assertEqual(status, 200)
+            initialized = json.loads(body)
+            self.assertEqual(initialized["result"]["protocolVersion"], "2025-03-26")
+            self.assertIn("release_response", initialized["result"]["instructions"])
 
-        status, body, _headers = self.request({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {},
-        }, token=self.token)
-        self.assertEqual(status, 200)
-        names = {tool["name"] for tool in json.loads(body)["result"]["tools"]}
-        self.assertIn("release_response", names)
-        self.assertIn("release_translation", names)
+            status, body, _headers = self.request({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {},
+            }, token=self.token)
+            self.assertEqual(status, 200)
+            names = {tool["name"] for tool in json.loads(body)["result"]["tools"]}
+            self.assertNotIn("release_response", names)
+            self.assertIn("release_translation", names)
+
+        with mock.patch.dict(os.environ, {**clean_env, "BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}, clear=True), mock.patch.object(
+            GATEWAY.GUARD, "RESPONSE_REVIEW_OVERRIDE", None
+        ):
+            status, body, _headers = self.request({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {},
+            }, token=self.token)
+            self.assertEqual(status, 200)
+            enabled_names = {tool["name"] for tool in json.loads(body)["result"]["tools"]}
+            self.assertIn("release_response", enabled_names)
+            self.assertIn("release_translation", enabled_names)
 
         status, body, _headers = self.request({
             "jsonrpc": "2.0", "method": "notifications/initialized", "params": {},
@@ -210,24 +225,44 @@ class MCPHTTPGatewayTests(unittest.TestCase):
                 endpoint = f"tcp:127.0.0.1:{server.server_address[1]}"
                 with mock.patch.object(GATEWAY.GUARD, "SERVICE_ENDPOINT", endpoint), mock.patch.object(
                     GATEWAY.GUARD, "SERVICE_TOKEN_FILE", str(token_file)
-                ):
-                    status, body, _headers = self.request({
-                        "jsonrpc": "2.0",
-                        "id": 7,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "release_response",
-                            "arguments": {
-                                "target_text": "Natürlich ist das möglich.",
-                                "language": "de-DE",
-                                "review_context_token": prepared["review_context_token"],
+                ), mock.patch.object(GATEWAY.GUARD, "RESPONSE_REVIEW_OVERRIDE", None):
+                    with mock.patch.dict(os.environ, {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "0"}):
+                        status, body, _headers = self.request({
+                            "jsonrpc": "2.0",
+                            "id": 6,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "release_response",
+                                "arguments": {
+                                    "target_text": "Natürlich ist das möglich.",
+                                    "language": "de-DE",
+                                    "review_context_token": prepared["review_context_token"],
+                                },
                             },
-                        },
-                    }, token=self.token)
-                    self.assertEqual(status, 200)
-                    structured = json.loads(body)["result"]["structuredContent"]
-                    self.assertTrue(structured["release_allowed"], structured)
-                    self.assertTrue(structured["release_token"].startswith("blg6."))
+                        }, token=self.token)
+                        self.assertEqual(status, 200)
+                        disabled_payload = json.loads(body)["result"]["structuredContent"]
+                        self.assertFalse(disabled_payload["release_allowed"])
+                        self.assertEqual(disabled_payload["reason"], "response-review-disabled")
+
+                    with mock.patch.dict(os.environ, {"BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW": "1"}):
+                        status, body, _headers = self.request({
+                            "jsonrpc": "2.0",
+                            "id": 7,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "release_response",
+                                "arguments": {
+                                    "target_text": "Natürlich ist das möglich.",
+                                    "language": "de-DE",
+                                    "review_context_token": prepared["review_context_token"],
+                                },
+                            },
+                        }, token=self.token)
+                        self.assertEqual(status, 200)
+                        structured = json.loads(body)["result"]["structuredContent"]
+                        self.assertTrue(structured["release_allowed"], structured)
+                        self.assertTrue(structured["release_token"].startswith("blg6."))
 
                     request = urllib.request.Request(
                         self.base_url + "/healthz",

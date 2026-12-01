@@ -2910,6 +2910,26 @@ class InstallerTests(unittest.TestCase):
         )
         self.assertEqual(result["canary"], {"status": "PASS", "language": "sv-SE"})
 
+    def test_persistent_mcp_probe_accepts_default_translation_only_tools_without_release_response(self) -> None:
+        responses = [
+            (200, {"status": "ok", "isolated_key": True}),
+            (200, {"result": {"protocolVersion": "2025-06-18"}}),
+            (200, {"result": {"tools": [
+                {"name": "validate_text"},
+                {"name": "release_translation"},
+                {"name": "verify_release_token"},
+                {"name": "rewrite_text"},
+            ]}}),
+            (200, {"result": {"structuredContent": {
+                "status": "PASS", "release_allowed": True, "language": "sv-SE",
+            }}}),
+        ]
+        with mock.patch.object(INSTALLER, "_mcp_http_request", side_effect=responses):
+            result = INSTALLER.probe_mcp_http(timeout=0.1)
+        self.assertNotIn("release_response", result["tools"])
+        self.assertIn("release_translation", result["tools"])
+        self.assertEqual(result["canary"], {"status": "PASS", "language": "sv-SE"})
+
     def test_persistent_mcp_probe_blocks_when_tool_dispatch_is_broken(self) -> None:
         responses = [
             (200, {"status": "ok", "isolated_key": True}),

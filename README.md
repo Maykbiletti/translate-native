@@ -105,6 +105,22 @@ Every published translation must pass **seven gates** before a signed receipt is
 6. **Integrity** — keys, placeholders (`{name}`, `{{count}}`, `%s`), ICU plurals, URLs, HTML/XML tags, and code stay untouched.
 7. **Orthography** — UTF-8, Unicode NFC, native diacritics, scripts, punctuation (`¿¡`, `。、`, U+202F, `ș`/`ț`), and bidi safety pass.
 
+### Ordinary Chat Switch (Host-Only), DSGVO & EU AI Act
+
+By default, **BLUN Language Guard checks translations, localizations, transcreations, publication texts, and explicitly classified same-language rewrites — and is OFF for ordinary chat answers**:
+
+| Surface | Default (`off`) | Explicit host opt-in (`on`) | Explicit host switch-off (`off`) |
+| --- | --- | --- | --- |
+| **MCP server (`blun_language_guard.py serve`)** | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW` unset or `0` (`release_response` omitted from `tools/list`, fails closed if called) | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1` or `--response-review on` | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=0` or `--response-review off` (overrides inherited env) |
+| **BLUN King host adapter (`blun-code-language-guard.js`)** | `languageGuardResponseReview` omitted or `false` | `languageGuardResponseReview: true` (or env `=1`) | `languageGuardResponseReview: false` (overrides env `=1`) |
+| **Portable delivery CLI (`enforced_delivery.py`)** | No flag and env unset/`0` | `--review-response` (or env `=1`) | `--no-review-response` (overrides env `=1`) |
+| **Claude hooks & portable `pre_output_guard.py`** | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW` unset or `0` | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1` | `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=0` |
+
+- **Host-only control, never model-controlled:** Legacy `BLUN_LANGUAGE_GUARD_MANDATORY=1` never enables ordinary-response review, and no MCP tool argument, prompt field, or response envelope can toggle it on or off.
+- **Translations, localizations & publication texts always remain fail-closed:** Regardless of whether ordinary-response review is `off` or `on`, `release_translation` and `rewrite_text` stay mandatory and fail-closed, and any attempt to send source-bearing or translation/localization/publication work through the ordinary `response` / `release_response` path is rejected.
+- **DSGVO (Art. 5, 6, 7, 12–14):** In the default `off` mode, ordinary chat answers are not sent to the Language Guard, any secondary reviewer model, or Guard audit logs (data minimization, Art. 5(1)(c) DSGVO). If an operator explicitly enables ordinary-response review (`on`), ordinary replies are forwarded to the operator-configured isolated Guard/reviewer; the operator must inform users transparently (Art. 12–14 DSGVO), ensure a valid legal basis / withdrawal path, and verify retention and deletion schedules for audit and reviewer records. Switching back to `off` stops forwarding immediately on the next run.
+- **EU AI Act (Transparency & Human/Operator Oversight):** Ordinary chat behavior is openly documented — there is no silent or hidden Language Guard intervention in default mode, and the model cannot modify its own review policy. Even when enabled, deterministic checks and review receipts are technical safeguards, not legal or editorial sign-off for published content.
+
 ---
 
 ## Registers, Politeness & Japanese Edo Courtesy

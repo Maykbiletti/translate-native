@@ -3,9 +3,9 @@
 ## Ordinary conversations
 
 - Use native spelling, diacritics, alphabets and punctuation in normal answers.
-- Ordinary `response`/`chat` output does not require `release_response`, a second model call, a receipt or a delivery envelope. Legacy `BLUN_LANGUAGE_GUARD_MANDATORY=1` must not enable this requirement.
-- Response review is optional only when the trusted host explicitly requests the new `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1` setting (King adapter: `languageGuardResponseReview: true`). Do not turn it on automatically.
-- Published translations and requested same-language revisions still require their dedicated release paths. Never relabel those tasks as ordinary chat to evade review.
+- Ordinary `response`/`chat` output is **not** reviewed by BLUN Language Guard by default: it requires no `release_response` call, second model call, receipt, or delivery envelope, and the MCP server omits `release_response` from `tools/list` (and fails closed if called) while disabled. Legacy `BLUN_LANGUAGE_GUARD_MANDATORY=1` must not enable this requirement.
+- Ordinary-response review can be toggled in both directions **exclusively by the trusted host or operator configuration** (never by the model): enable via `BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW=1`, `blun_language_guard.py serve --response-review on`, King `languageGuardResponseReview: true`, or `enforced_delivery.py --review-response`; disable via unset/`0`, `--response-review off`, `languageGuardResponseReview: false`, or `--no-review-response`. Do not turn it on automatically.
+- Published translations, localizations, publication texts, and requested same-language revisions always remain fail-closed regardless of this switch. Never relabel or downgrade those tasks as ordinary chat to evade review.
 
 ## Translation and localization
 

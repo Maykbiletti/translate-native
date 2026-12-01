@@ -1337,7 +1337,7 @@ def probe_mcp_http(timeout: float = 4.0) -> dict:
     }
     canary_result = canary.get("result", {}).get("structuredContent", {})
     if initialize_status != 200 or tools_status != 200 or canary_status != 200 or not {
-        "release_response", "release_translation", "verify_release_token",
+        "release_translation", "verify_release_token",
     } <= names or canary_result.get("status") != "PASS" or canary_result.get("release_allowed") is not True:
         raise RuntimeError("persistent MCP initialize/tools/call probe failed")
     return {
@@ -2028,11 +2028,22 @@ def doctor() -> int:
         capture_output=True,
         check=False,
     )
+    listed_tools: set[str] = set()
+    for raw_line in mcp.stdout.splitlines():
+        try:
+            payload = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+        if payload.get("id") == 2 and isinstance(payload.get("result"), dict):
+            listed_tools = {
+                tool.get("name")
+                for tool in payload["result"].get("tools", [])
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+            }
     tools_ok = (
         mcp.returncode == 0
-        and "release_response" in mcp.stdout
-        and "release_translation" in mcp.stdout
-        and "verify_release_token" in mcp.stdout
+        and {"validate_text", "release_translation", "verify_release_token", "rewrite_text"} <= listed_tools
+        and "release_response" not in listed_tools
         and "translate-native" in mcp.stdout
         and "Never use release_response to bypass" in mcp.stdout
     )

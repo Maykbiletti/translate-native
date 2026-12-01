@@ -396,14 +396,34 @@ function languageFromMeta(meta, config) {
   return resolveLanguage(meta, config).language;
 }
 
+function resolveResponseReviewEnabled(config = {}, environment = process.env) {
+  if (config && Object.prototype.hasOwnProperty.call(config, "languageGuardResponseReview")
+      && config.languageGuardResponseReview !== undefined) {
+    if (typeof config.languageGuardResponseReview !== "boolean") {
+      throw new LanguageGuardBlocked("languageGuardResponseReview must be a boolean", "invalid_host_context");
+    }
+    return config.languageGuardResponseReview;
+  }
+  return String(environment?.BLUN_LANGUAGE_GUARD_RESPONSE_REVIEW || "").trim() === "1";
+}
+
 function createBlunLanguageGuard({ store, getConfig, environment = process.env }) {
   function context({ messages, meta = {}, channel = "desktop" }) {
     const prompt = String(messages?.[messages.length - 1]?.content || "");
-    const languageResolution = resolveLanguage(meta, getConfig?.() || {});
+    const config = getConfig?.() || {};
+    const languageResolution = resolveLanguage(meta, config);
+    const operation = typeof meta.languageGuardOperation === "string"
+      ? meta.languageGuardOperation.trim().toLowerCase() : "";
     const publication = meta.languageGuardTaskKind === "translation"
       || meta.languageGuardTaskKind === "rewrite"
-      || Boolean(meta.languageGuardSourceText);
-    const explicitReview = getConfig?.()?.languageGuardResponseReview === true;
+      || Boolean(meta.languageGuardSourceText)
+      || [
+        "translate", "translation", "localize", "localization", "transcreate",
+        "translation-review", "translation-proofread", "i18n", "l10n",
+        "rewrite", "revise", "revision", "proofread", "proofreading",
+        "naturalize", "same-language-edit",
+      ].includes(operation);
+    const explicitReview = resolveResponseReviewEnabled(config, environment);
     const suppliedLanguage = languageResolution.language;
     const language = !publication && !explicitReview
       && (!/^(?:[A-Za-z]{2,8}|x)(?:-[A-Za-z0-9]{1,8})*$/.test(suppliedLanguage)
@@ -414,6 +434,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
       // Keep host evidence and types intact. The shared router infers a
       // translation from source text and rejects an explicit downgrade.
       task_kind: meta.languageGuardTaskKind,
+      ...(meta.languageGuardOperation !== undefined ? { operation: meta.languageGuardOperation } : {}),
       source_text: meta.languageGuardSourceText,
       language,
       target_language: language,
@@ -426,8 +447,7 @@ function createBlunLanguageGuard({ store, getConfig, environment = process.env }
         session_epoch: meta.languageGuardSessionEpoch,
       } : {}),
     });
-    const required = route.taskKind !== "response"
-      || getConfig?.()?.languageGuardResponseReview === true;
+    const required = route.taskKind !== "response" || explicitReview;
     const connection = required ? resolveGuardConnection({ store, environment })
       : { endpoint: "", serviceToken: "" };
     return {
@@ -604,6 +624,7 @@ module.exports = {
   bootstrapLanguageGuardMcp,
   resolveGuardConnection,
   resolveLanguage,
+  resolveResponseReviewEnabled,
   languageFromMeta,
   createBlunLanguageGuard,
 };
